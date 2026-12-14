@@ -487,6 +487,45 @@ function cleanCell(t){
   if(/^(上午|下午|中午|晚上|星期|周次|课程表|课表|时间)$/.test(t))return '';
   return t.length>14?t.slice(0,14):t;
 }
+function isPeriodLabel(t){
+  const s=String(t||'').replace(/\s+/g,'');
+  if(!s)return false;
+  if(/^(早读|早自习|晨读|晚自习[一二三四1-4]?|午休|课间操|升旗仪式|班会)$/.test(s))return true;
+  if(/^第?[一二三四五六七八九十]{1,2}$/.test(s))return true;
+  if(/^第?\d{1,2}节?$/.test(s))return true;
+  if(/^第?[一二三四五六七八九十]{1,2}节$/.test(s))return true;
+  if(/^\d{1,2}[:：]\d{2}/.test(s))return true;
+  return false;
+}
+function dayHitsOf(items){
+  const strong=[],weak=[];
+  items.forEach(it=>{
+    const d=dayIdxOfText(it.t);
+    if(d<0)return;
+    const t=String(it.t);
+    if(/(星期|周|礼拜)/.test(t))strong.push({d:d,cx:it.cx,cy:it.cy});
+    else if(t.replace(/\s+/g,'').length===1)weak.push({d:d,cx:it.cx,cy:it.cy});
+  });
+  if(strong.length>=3)return strong;
+  if(weak.length>=3)return weak;
+  return null;
+}
+function clusterRows(items,tol){
+  const rows=[];
+  items.forEach(l=>{
+    for(let i=rows.length-1;i>=Math.max(0,rows.length-3);i--){
+      if(Math.abs(rows[i].cy-l.cy)<=tol){
+        rows[i].items.push(l);
+        rows[i].cy=(rows[i].cy*(rows[i].items.length-1)+l.cy)/rows[i].items.length;
+        return;
+      }
+    }
+    rows.push({cy:l.cy,items:[l]});
+  });
+  rows.forEach(r=>r.items.sort((a,b)=>a.cx-b.cx));
+  rows.sort((a,b)=>a.cy-b.cy);
+  return rows;
+}
 function ocrToDraft(data){
   const lines=[];
   (data.blocks||[]).forEach(b=>(b.lines||[]).forEach(l=>{
@@ -497,25 +536,33 @@ function ocrToDraft(data){
       cy:(l.cy!=null?l.cy:(l.y||0)+(l.h||0)/2)});
   }));
   if(lines.length<6)return null;
-  lines.sort((a,b)=>a.cy-b.cy||a.cx-b.cx);
+  const hs=lines.map(l=>l.h).sort((a,b)=>a-b);
+  const rowH=Math.max(10,hs[Math.floor(hs.length/2)]||18);
 
-  /* 行聚类 */
-  const rows=[];
-  lines.forEach(l=>{
-    const prev=rows[rows.length-1];
-    const tol=Math.max(10,l.h*0.7);
-    if(prev&&Math.abs(prev.cy-l.cy)<=tol){prev.items.push(l);prev.cy=(prev.cy*(prev.items.length-1)+l.cy)/prev.items.length}
-    else rows.push({cy:l.cy,items:[l]});
-  });
-  rows.forEach(r=>r.items.sort((a,b)=>a.cx-b.cx));
+  /* 第一遍粗聚类，只为找到表头 */
+  const rough=clusterRows(lines.slice().sort((a,b)=>a.cy-b.cy||a.cx-b.cx),Math.max(12,rowH));
+  let headHits=null;
+  for(let i=0;i<rough.length;i++){
+    const hits=dayHitsOf(rough[i].items);
+    if(hits){headHits=hits.sort((a,b)=>a.cx-b.cx);break}
+  }
+  if(!headHits)return null;
 
-  /* 表头：出现 3 个以上“周一…周日” */
+  /* 用表头拟合倾斜角，把整张图的 y 拉平，避免斜拍时同一行被拆开 */
+  let slope=0;
+  if(headHits.length>=2){
+    const a=headHits[0],b=headHits[headHits.length-1];
+    if(b.cx-a.cx>20)slope=(b.cy-a.cy)/(b.cx-a.cx);
+    if(Math.abs(slope)>0.35)slope=0;
+  }
+  lines.forEach(l=>{l.cy=l.cy-slope*l.cx});
+
+  /* 第二遍细聚类 */
+  const rows=clusterRows(lines.slice().sort((a,b)=>a.cy-b.cy||a.cx-b.cx),Math.max(8,rowH*0.45));
   let headIdx=-1,cols=null;
   for(let i=0;i<rows.length;i++){
-    const hits=[];
-    rows[i].items.forEach(it=>{const d=dayIdxOfText(it.t);if(d>=0)hits.push({d:d,cx:it.cx})});
-    const uniq=new Set(hits.map(h=>h.d));
-    if(uniq.size>=3){headIdx=i;cols=hits.sort((a,b)=>a.cx-b.cx);break}
+    const hits=dayHitsOf(rows[i].items);
+    if(hits){headIdx=i;cols=hits.sort((a,b)=>a.cx-b.cx);break}
   }
   if(!cols)return null;
 
@@ -532,45 +579,68 @@ function ocrToDraft(data){
   const periods=[];
   const grid={};
   let cur=null;
+  let lastCy=rows[headIdx].cy;
   for(let i=headIdx+1;i<rows.length;i++){
     const r=rows[i];
     const left=r.items.filter(it=>it.cx<leftEdge);
     const right=r.items.filter(it=>it.cx>=leftEdge);
     const leftText=left.map(x=>x.t).join(' ').trim();
+    const labelText=left.length?String(left[0].t).replace(/\s+/g,''):'';
     const tm=leftText.match(/(\d{1,2})\s*[:：]\s*(\d{2})\s*[-–—~～至]\s*(\d{1,2})\s*[:：]\s*(\d{2})/);
-    const pm=leftText.match(/第?\s*([一二三四五六七八九十]{1,2}|\d{1,2})\s*节/)||leftText.match(/晚自习|早读|自习/);
-    if((tm||pm)&&right.length>=1){
-      const n=pm&&pm[1]?cnNum(pm[1]):periods.length+1;
-      let name=leftText.replace(/(\d{1,2}\s*[:：]\s*\d{2}\s*[-–—~～至]\s*\d{1,2}\s*[:：]\s*\d{2})/,'').trim();
-      name=name.replace(/[·•、,，.。:：\-—_]+$/,'').trim();
-      if(!name)name='第'+n+'节';
-      cur={id:uid(),name:name.slice(0,6),start:tm?pad(+tm[1])+':'+tm[2]:'',end:tm?pad(+tm[3])+':'+tm[4]:'',kind:'lesson',remind:true};
+    const isLabel=(labelText&&isPeriodLabel(labelText))||!!tm;
+    if(isLabel&&right.length>=1){
+      let name='';
+      let n=0;
+      const pm=labelText.match(/^第?([一二三四五六七八九十]{1,2}|\d{1,2})节?$/);
+      if(pm)n=cnNum(pm[1]);
+      if(/早读|晨读|早自习/.test(labelText))name='早读';
+      else if(/晚自习/.test(labelText))name=labelText.slice(0,5);
+      else if(n>0)name='第'+n+'节';
+      else name=leftText.replace(/(\d{1,2}\s*[:：]\s*\d{2}\s*[-–—~～至]\s*\d{1,2}\s*[:：]\s*\d{2})/,'').replace(/[·•、,，.。:：\-—_]+$/,'').trim().slice(0,6)||('第'+(periods.length+1)+'节');
+      cur={id:uid(),name:name,start:tm?pad(+tm[1])+':'+tm[2]:'',end:tm?pad(+tm[3])+':'+tm[4]:'',kind:'lesson',remind:true};
       periods.push(cur);
       grid[periods.length-1]={};
+      lastCy=r.cy;
     }else if(!right.length){
       continue;
+    }else{
+      if(!cur)continue;
+      if(r.cy-lastCy>rowH*3.0)break;
+      lastCy=r.cy;
     }
     if(!cur)continue;
     const pidx=periods.length-1;
     right.forEach(it=>{
-      const t=cleanCell(it.t);
-      if(!t)return;
+      let parts=[cleanCell(it.t)];
+      /* 一格文字被识别成一整行时，按空格/斜线拆开，顺序铺到右边各列 */
+      if(it.w>gap*1.5){
+        const seg=String(it.t).replace(/\s+/g,' ').trim().split(/[\s|｜/、,，]+/).map(cleanCell).filter(Boolean);
+        if(seg.length>=2&&seg.length<=colX.length)parts=seg;
+      }
+      if(!parts[0])return;
+      const anchor=parts.length>1?(it.x+(it.w/parts.length)/2):it.cx;
       let bi=-1,bd=1e9;
-      for(let j=0;j<colX.length;j++){const d=Math.abs(colX[j]-it.cx);if(d<bd){bd=d;bi=j}}
-      if(bi<0||bd>gap*0.72)return;
-      const day=colDay[bi];
-      grid[pidx][day]=grid[pidx][day]?(grid[pidx][day]+' '+t):t;
+      for(let j=0;j<colX.length;j++){const d=Math.abs(colX[j]-anchor);if(d<bd){bd=d;bi=j}}
+      if(bi<0||bd>gap*0.7)return;
+      parts.forEach((t,k)=>{
+        const j=bi+k;
+        if(!t||j>=colX.length)return;
+        const day=colDay[j];
+        grid[pidx][day]=grid[pidx][day]?(grid[pidx][day]+' '+t):t;
+      });
     });
   }
   if(periods.length<2)return null;
 
-  /* 缺时间的按 45 分钟一节顺延 */
+  /* 缺时间：优先套参考作息的同名节次，其次按 45 分钟顺延 */
+  const REF_T={};
+  REF_PERIODS.forEach(p=>{REF_T[p[0].replace(/\s+/g,'')]=[p[1],p[2]]});
   let cursor=8*60;
   periods.forEach(p=>{
-    if(p.start&&p.end){const s=toMin(p.start);cursor=s+45+10;return}
-    p.start=pad(Math.floor(cursor/60))+':'+pad(cursor%60);
-    p.end=pad(Math.floor((cursor+45)/60))+':'+pad((cursor+45)%60);
-    cursor+=45+10;
+    const ref=REF_T[p.name];
+    if(!p.start)p.start=ref?ref[0]:pad(Math.floor(cursor/60))+':'+pad(cursor%60);
+    if(!p.end)p.end=ref?ref[1]:pad(Math.floor((cursor+45)/60))+':'+pad((cursor+45)%60);
+    cursor=toMin(p.end)+10;
   });
 
   /* 汇总 */
