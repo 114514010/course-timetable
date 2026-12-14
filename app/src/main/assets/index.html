@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>课程表</title>
+<style>
+:root{
+  --bg:#f2f5fa; --card:#ffffff; --ink:#171b23; --muted:#7b8598; --line:#e5e9f2;
+  --brand:#2f5bd7; --brandsoft:#e8eefc; --brk:#edf0f6; --danger:#d94a4a;
+  --shadow:0 1px 2px rgba(21,32,54,.06),0 8px 24px rgba(21,32,54,.06);
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0f1218; --card:#181d26; --ink:#e9edf5; --muted:#8b95a8; --line:#262d3a;
+    --brand:#6f96ff; --brandsoft:#1e2942; --brk:#1d2330; --danger:#ff6b6b;
+    --shadow:0 1px 2px rgba(0,0,0,.4);
+  }
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%}
+body{
+  background:var(--bg);color:var(--ink);
+  font:16px/1.45 -apple-system,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.hide{display:none!important}
+
+header{
+  position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px;
+  padding:12px 16px;background:var(--bg);border-bottom:1px solid var(--line);
+}
+.brand{font-size:20px;font-weight:700;letter-spacing:.5px}
+.chip{
+  display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:18px;
+  background:var(--card);border:1px solid var(--line);font-size:14px;color:var(--ink);box-shadow:var(--shadow);
+}
+.chip.primary{background:var(--brand);color:#fff;border-color:transparent}
+.spacer{flex:1}
+.icon-btn{height:36px;padding:0 12px;border-radius:10px;background:var(--card);border:1px solid var(--line);font-size:14px}
+
+nav.days{display:flex;gap:8px;padding:12px 16px;overflow-x:auto;scrollbar-width:none}
+nav.days::-webkit-scrollbar{display:none}
+.day{
+  flex:0 0 auto;min-width:64px;height:44px;border-radius:12px;border:1px solid var(--line);
+  background:var(--card);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+}
+.day b{font-size:15px;font-weight:600}
+.day span{font-size:11px;color:var(--muted)}
+.day.on{background:var(--brand);border-color:transparent}
+.day.on b,.day.on span{color:#fff}
+
+main{padding:4px 16px 32px;max-width:1100px;margin:0 auto}
+.row{display:flex;gap:14px;align-items:stretch;margin-bottom:10px}
+.time{flex:0 0 104px;padding-top:10px}
+.time b{display:block;font-size:14px;font-weight:600}
+.time span{display:block;font-size:12px;color:var(--muted);margin-top:2px}
+.card{
+  flex:1;min-height:56px;border-radius:14px;background:var(--card);border:1px solid var(--line);
+  display:flex;align-items:center;gap:12px;padding:14px 16px;box-shadow:var(--shadow);position:relative;overflow:hidden;
+}
+.card .bar{position:absolute;left:0;top:0;bottom:0;width:5px;background:var(--brand)}
+.card .sub{font-size:17px;font-weight:600}
+.card .note{font-size:12px;color:var(--muted);margin-top:2px}
+.card.empty .sub{color:var(--muted);font-weight:400;font-size:15px}
+.card .filled{margin-left:auto;font-size:12px;color:var(--muted)}
+.row.brk .card{background:var(--brk);border-style:dashed;color:var(--muted);min-height:44px;padding:10px 16px}
+.row.brk .sub{font-size:14px;font-weight:400}
+
+.tip{margin:0 0 14px;padding:12px 14px;border-radius:12px;background:var(--brandsoft);color:var(--brand);font-size:13px}
+
+/* 全周 */
+.gridwrap{overflow:auto;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+table.week{border-collapse:separate;border-spacing:0;width:100%;min-width:820px;font-size:13px}
+table.week th,table.week td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);padding:8px;text-align:center}
+table.week th{position:sticky;top:0;background:var(--card);font-weight:600;color:var(--muted);z-index:1}
+table.week th:first-child,table.week td:first-child{position:sticky;left:0;background:var(--card);z-index:2;text-align:left;min-width:120px}
+table.week td.cell{cursor:pointer;min-width:96px;height:44px}
+table.week td.cell:active{background:var(--brandsoft)}
+table.week td .tag{display:inline-block;padding:2px 8px;border-radius:8px;font-size:12px;font-weight:600}
+table.week tr.brkrow td{background:var(--brk);color:var(--muted)}
+
+/* 面板 */
+#panel{position:fixed;inset:0;z-index:50;background:var(--bg);overflow:auto;overscroll-behavior:contain}
+.phead{position:sticky;top:0;display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--bg);border-bottom:1px solid var(--line)}
+.phead h2{font-size:17px;margin:0;flex:1}
+.pbody{padding:16px;max-width:900px;margin:0 auto}
+.sec{margin-bottom:10px;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.sec>h3{margin:0;padding:14px 16px;font-size:14px;color:var(--muted);font-weight:600;border-bottom:1px solid var(--line)}
+.li{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.li:last-child{border-bottom:0}
+.li .grow{flex:1;min-width:120px}
+.li .label{font-size:13px;color:var(--muted)}
+input[type=text],input[type=time],input[type=date],input[type=number]{
+  font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:0;
+}
+input[type=time]{width:104px}
+input[type=text]{width:100%}
+.btn{border-radius:10px;padding:9px 14px;border:1px solid var(--line);background:var(--card);font-size:14px}
+.btn.pri{background:var(--brand);color:#fff;border-color:transparent}
+.btn.warn{color:var(--danger)}
+.btn.mini{padding:6px 10px;font-size:13px}
+.rowline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.dot{width:12px;height:12px;border-radius:50%;flex:0 0 auto}
+
+/* 选择器弹层 */
+#sheetmask{position:fixed;inset:0;z-index:60;background:rgba(10,14,22,.45);display:flex;align-items:flex-end;justify-content:center}
+.sheet{background:var(--card);width:100%;max-width:620px;border-radius:18px 18px 0 0;padding:16px;box-shadow:0 -8px 40px rgba(0,0,0,.2)}
+.sheet h4{margin:0 0 12px;font-size:15px}
+.picker{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;max-height:52vh;overflow:auto}
+.pk{display:flex;align-items:center;gap:8px;padding:10px;border-radius:10px;border:1px solid var(--line);font-size:14px}
+.pk.on{border-color:var(--brand);background:var(--brandsoft)}
+.sheet .foot{display:flex;gap:10px;margin-top:14px}
+.sheet .foot .btn{flex:1;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">课程表</div>
+  <button class="chip" id="btnProfile"></button>
+  <div class="spacer"></div>
+  <button class="chip" id="btnWeek"></button>
+  <button class="icon-btn" id="btnGrid">全周</button>
+  <button class="icon-btn" id="btnSet">设置</button>
+</header>
+<nav class="days" id="days"></nav>
+<main id="main"></main>
+
+<div id="panel" class="hide"></div>
+<div id="sheetmask" class="hide"><div class="sheet" id="sheet"></div></div>
+
+<script>
+/* ---------- 基础工具 ---------- */
+const $=(s,r=document)=>r.querySelector(s);
+const uid=()=>Math.random().toString(36).slice(2,9);
+const pad=n=>String(n).padStart(2,'0');
+const toMin=t=>{const[a,b]=(t||'0:0').split(':').map(Number);return a*60+(b||0)};
+const dayNames=['周一','周二','周三','周四','周五','周六','周日'];
+const now=new Date();
+const todayIdx=(now.getDay()+6)%7;
+
+const PALETTE=['#4A7CF7','#E0674F','#2FA672','#B36BE0','#D9A21B','#3FA9C9','#C1518E','#6C7A89','#5B8C3E','#8E6BE0','#D9754A','#2F8F6B','#9A6B4A'];
+
+/* ---------- 默认数据 ---------- */
+const REF_PERIODS=[
+  ['早读','07:30','08:00','lesson'],
+  ['第1节','08:10','08:55','lesson'],
+  ['第2节','09:05','09:50','lesson'],
+  ['大课间','09:50','10:15','break'],
+  ['第3节','10:15','11:00','lesson'],
+  ['第4节','11:10','11:55','lesson'],
+  ['午休','12:00','13:50','break'],
+  ['第5节','14:00','14:45','lesson'],
+  ['第6节','14:55','15:40','lesson'],
+  ['第7节','15:50','16:35','lesson'],
+  ['晚餐/活动','16:35','18:30','break'],
+  ['晚自习1','18:40','19:40','lesson'],
+  ['晚自习2','19:50','20:50','lesson'],
+  ['晚自习3','21:00','21:50','lesson']
+];
+const DEFAULT_SUBJECTS=['语文','数学','英语','物理','化学','生物','历史','地理','道法','体育','音乐','美术','自习'];
+
+function defaultState(){
+  const pid=uid();
+  return {
+    version:1,
+    profiles:[{id:pid,name:'上学日',periods:REF_PERIODS.map(p=>({id:uid(),name:p[0],start:p[1],end:p[2],kind:p[3],remind:true}))}],
+    activeProfile:pid,
+    subjects:DEFAULT_SUBJECTS.map((n,i)=>({id:uid(),name:n,color:PALETTE[i%PALETTE.length]})),
+    lessons:{[pid]:{w1:{},w2:{}}},
+    weekMode:'auto',
+    termStart:isoDate(new Date()),
+    remind:{enabled:true,lead:5}
+  };
+}
+function isoDate(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())}
+function isoWeek(d){const t=new Date(d.getFullYear(),d.getMonth(),d.getDate());const day=(t.getDay()+6)%7;t.setDate(t.getDate()-day+3);const first=new Date(t.getFullYear(),0,4);return 1+Math.round(((t-first)/86400000-3+(first.getDay()+6)%7)/7)}
+function weekOf(date){ // 1=单周 2=双周
+  const ts=state.termStart?new Date(state.termStart+'T00:00:00'):null;
+  let parity;
+  if(ts&&!isNaN(ts)){const diff=Math.floor((startOfDay(date)-startOfDay(ts))/604800000);parity=((diff%2)+2)%2?2:1}
+  else{parity=isoWeek(date)%2?1:2}
+  return parity;
+}
+function startOfDay(d){return new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime()}
+function curWeek(){return state.weekMode==='auto'?weekOf(new Date()):Number(state.weekMode)}
+
+/* ---------- 存取 ---------- */
+const KEY='kcb-data-v1';
+let state=load();
+function load(){
+  try{const raw=localStorage.getItem(KEY);if(raw){const s=JSON.parse(raw);if(s&&s.profiles&&s.profiles.length)return migrate(s)}}catch(e){}
+  const s=defaultState();localStorage.setItem(KEY,JSON.stringify(s));return s;
+}
+function migrate(s){
+  s.lessons=s.lessons||{};s.subjects=s.subjects||[];
+  s.profiles.forEach(p=>{s.lessons[p.id]=s.lessons[p.id]||{w1:{},w2:{}};s.lessons[p.id].w1=s.lessons[p.id].w1||{};s.lessons[p.id].w2=s.lessons[p.id].w2||{}});
+  s.weekMode=s.weekMode||'auto';s.remind=s.remind||{enabled:true,lead:5};
+  return s;
+}
+function save(s){state=s||state;localStorage.setItem(KEY,JSON.stringify(state));syncReminders()}
+
+/* ---------- 查询 ---------- */
+const activeProfile=()=>state.profiles.find(p=>p.id===state.activeProfile)||state.profiles[0];
+const subjectById=id=>state.subjects.find(s=>s.id===id);
+const cells=()=>{
+  const p=activeProfile();const w='w'+curWeek();
+  state.lessons[p.id]=state.lessons[p.id]||{w1:{},w2:{}};
+  state.lessons[p.id][w]=state.lessons[p.id][w]||{};
+  return state.lessons[p.id][w];
+};
+const getCell=(day,periodId)=>((cells()[day]||{})[periodId])||'';
+function setCell(day,periodId,subId){
+  const c=cells();c[day]=c[day]||{};
+  if(subId)c[day][periodId]=subId;else delete c[day][periodId];
+  save();
+}
+
+/* ---------- 主界面 ---------- */
+let selDay=todayIdx, view='day';
+function renderHeader(){
+  $('#btnProfile').textContent=activeProfile().name+' ▾';
+  const w=curWeek();
+  $('#btnWeek').textContent=(w===1?'单周':'双周')+(state.weekMode==='auto'?' · 自动':'');
+}
+function renderDays(){
+  const nav=$('#days');nav.innerHTML='';
+  dayNames.forEach((n,i)=>{
+    const b=document.createElement('button');
+    b.className='day'+(i===selDay&&view==='day'?' on':'');
+    const d=new Date();d.setDate(d.getDate()+(i-todayIdx));
+    b.innerHTML='<b>'+n.replace('周','')+'</b><span>'+(d.getMonth()+1)+'/'+d.getDate()+'</span>';
+    b.onclick=()=>{selDay=i;view='day';render()};
+    nav.appendChild(b);
+  });
+}
+function renderDay(){
+  const p=activeProfile();const c=cells();const m=$('#main');m.innerHTML='';
+  if(!p.periods.length){m.innerHTML='<p class="tip">这套作息表还没有节次，去设置里加几节。</p>';return}
+  const tip=document.createElement('p');
+  tip.className='tip';
+  const filled=Object.keys(c[selDay]||{}).length;
+  tip.textContent=filled?('已排 '+filled+' 节 · 点卡片换科目'):'这一天还空着，点任意一节课的卡片开始填';
+  m.appendChild(tip);
+  p.periods.forEach(per=>{
+    const row=document.createElement('div');row.className='row'+(per.kind==='break'?' brk':'');
+    const t=document.createElement('div');t.className='time';
+    t.innerHTML='<b>'+esc(per.name)+'</b><span>'+esc(per.start)+'–'+esc(per.end)+'</span>';
+    const card=document.createElement('div');card.className='card'+(per.kind==='break'?'':'');
+    if(per.kind==='break'){
+      card.innerHTML='<div class="sub">休息 · 不排课</div>';
+    }else{
+      const sid=(c[selDay]||{})[per.id];
+      const sub=subjectById(sid);
+      if(sub){card.innerHTML='<div class="bar" style="background:'+sub.color+'"></div><div><div class="sub">'+esc(sub.name)+'</div></div>'}
+      else{card.classList.add('empty');card.innerHTML='<div class="bar" style="background:var(--line)"></div><div><div class="sub">点击填科目</div></div>'}
+      card.onclick=()=>pickSubject(selDay,per);
+    }
+    row.appendChild(t);row.appendChild(card);m.appendChild(row);
+  });
+}
+function renderGrid(){
+  const p=activeProfile();const m=$('#main');m.innerHTML='';
+  const w='w'+curWeek();
+  const data=state.lessons[p.id][w]||{};
+  const wrap=document.createElement('div');wrap.className='gridwrap';
+  let html='<table class="week"><thead><tr><th>节次</th>';
+  dayNames.forEach(n=>html+='<th>'+n+'</th>');
+  html+='</tr></thead><tbody>';
+  p.periods.forEach(per=>{
+    const isBrk=per.kind==='break';
+    html+='<tr class="'+(isBrk?'brkrow':'')+'"><td><b>'+esc(per.name)+'</b><br><span style="color:var(--muted);font-size:12px">'+esc(per.start)+'–'+esc(per.end)+'</span></td>';
+    for(let d=0;d<7;d++){
+      const sub=subjectById(((data[d]||{})[per.id]));
+      if(isBrk){html+='<td style="color:var(--muted)">—</td>'}
+      else if(sub){html+='<td class="cell" data-d="'+d+'" data-p="'+per.id+'"><span class="tag" style="background:'+sub.color+'22;color:'+sub.color+'">'+esc(sub.name)+'</span></td>'}
+      else{html+='<td class="cell" data-d="'+d+'" data-p="'+per.id+'"></td>'}
+    }
+    html+='</tr>';
+  });
+  html+='</tbody></table>';
+  wrap.innerHTML=html;
+  m.appendChild(wrap);
+  wrap.querySelectorAll('td.cell').forEach(td=>{
+    td.onclick=()=>{const d=+td.dataset.d;const per=p.periods.find(x=>x.id===td.dataset.p);selDay=d;view='day';render();setTimeout(()=>pickSubject(d,per),60)};
+  });
+}
+function render(){
+  renderHeader();renderDays();
+  if(view==='day')renderDay();else renderGrid();
+  $('#btnGrid').textContent=view==='day'?'全周':'单日';
+}
+
+/* ---------- 选科目 ---------- */
+function pickSubject(day,per){
+  const cur=getCell(day,per.id);
+  const sheet=$('#sheet');const mask=$('#sheetmask');
+  let html='<h4>'+esc(per.name)+' · '+esc(per.start)+'–'+esc(per.end)+'　选择科目</h4><div class="picker">';
+  state.subjects.forEach(s=>{
+    html+='<button class="pk'+(s.id===cur?' on':'')+'" data-id="'+s.id+'"><span class="dot" style="background:'+s.color+'"></span>'+esc(s.name)+'</button>';
+  });
+  html+='</div><div class="foot"><button class="btn" id="pkClear">清空</button><button class="btn pri" id="pkClose">关闭</button></div>';
+  sheet.innerHTML=html;mask.classList.remove('hide');
+  sheet.querySelectorAll('.pk').forEach(b=>b.onclick=()=>{setCell(day,per.id,b.dataset.id);mask.classList.add('hide');render();});
+  $('#pkClear').onclick=()=>{setCell(day,per.id,'');mask.classList.add('hide');render();};
+  $('#pkClose').onclick=()=>mask.classList.add('hide');
+}
+$('#sheetmask').onclick=e=>{if(e.target.id==='sheetmask')e.currentTarget.classList.add('hide')};
+
+/* ---------- 设置 ---------- */
+function openPanel(title,bodyHtml,after){
+  const p=$('#panel');
+  p.innerHTML='<div class="phead"><button class="icon-btn" id="pBack">返回</button><h2>'+title+'</h2></div><div class="pbody">'+bodyHtml+'</div>';
+  p.classList.remove('hide');
+  $('#pBack').onclick=()=>{p.classList.add('hide');render()};
+  if(after)after(p);
+}
+function settings(){
+  const p=activeProfile();
+  let h='';
+  h+='<div class="sec"><h3>作息表</h3>';
+  state.profiles.forEach(pr=>{
+    h+='<div class="li"><div class="grow"><b>'+esc(pr.name)+'</b><div class="label">'+pr.periods.filter(x=>x.kind==='lesson').length+' 节课 · '+pr.periods.length+' 个节次</div></div>'
+      +'<button class="btn mini" data-act="use" data-id="'+pr.id+'">'+(pr.id===p.id?'当前':'切换')+'</button>'
+      +'<button class="btn mini" data-act="rename" data-id="'+pr.id+'">改名</button>'
+      +(state.profiles.length>1?'<button class="btn mini warn" data-act="delp" data-id="'+pr.id+'">删除</button>':'')+'</div>';
+  });
+  h+='<div class="li"><button class="btn mini" data-act="newp">新建作息表</button><button class="btn mini" data-act="refp">加一套参考作息</button></div></div>';
+
+  h+='<div class="sec"><h3>节次与时间（'+esc(p.name)+'）</h3>';
+  p.periods.forEach((per,i)=>{
+    h+='<div class="li"><div class="grow"><input type="text" value="'+esc(per.name)+'" data-pk="name" data-pid="'+per.id+'" placeholder="节次名称"></div>'
+      +'<div class="rowline"><input type="time" value="'+esc(per.start)+'" data-pk="start" data-pid="'+per.id+'">'
+      +'<input type="time" value="'+esc(per.end)+'" data-pk="end" data-pid="'+per.id+'"></div>'
+      +'<div class="rowline"><button class="btn mini" data-act="kind" data-id="'+per.id+'">'+(per.kind==='break'?'间隔行':'课程')+'</button>'
+      +'<button class="btn mini" data-act="up" data-id="'+per.id+'">↑</button>'
+      +'<button class="btn mini" data-act="down" data-id="'+per.id+'">↓</button>'
+      +'<button class="btn mini warn" data-act="delper" data-id="'+per.id+'">删</button></div></div>';
+  });
+  h+='<div class="li"><button class="btn mini" data-act="newper">添加节次</button><button class="btn mini" data-act="resetper">恢复参考作息</button></div></div>';
+
+  h+='<div class="sec"><h3>科目库</h3>';
+  state.subjects.forEach(s=>{
+    h+='<div class="li"><span class="dot" style="background:'+s.color+'"></span>'
+      +'<div class="grow"><input type="text" value="'+esc(s.name)+'" data-sk="'+s.id+'"></div>'
+      +'<button class="btn mini" data-act="recolor" data-id="'+s.id+'">换色</button>'
+      +'<button class="btn mini warn" data-act="dels" data-id="'+s.id+'">删除</button></div>';
+  });
+  h+='<div class="li"><button class="btn mini" data-act="news">新增科目</button></div></div>';
+
+  h+='<div class="sec"><h3>上课提醒</h3>'
+    +'<div class="li"><div class="grow">开启提醒<div class="label">按节次提前推送通知</div></div>'
+    +'<button class="btn mini" data-act="toggleremind">'+(state.remind.enabled?'已开启':'已关闭')+'</button></div>'
+    +'<div class="li"><div class="grow">提前量（分钟）</div><input type="number" min="0" max="60" value="'+state.remind.lead+'" id="leadInput" style="width:90px"></div>'
+    +'<div class="li"><div class="grow">开学日期<div class="label">用于判断单双周</div></div><input type="date" value="'+state.termStart+'" id="termInput"></div>'
+    +'<div class="li"><div class="grow">周次模式</div><div class="rowline">'
+    +['auto','1','2'].map(m=>'<button class="btn mini'+(state.weekMode===m?' pri':'')+'" data-act="weekmode" data-id="'+m+'">'+(m==='auto'?'自动':(m==='1'?'单周':'双周'))+'</button>').join('')
+    +'</div></div></div>';
+
+  h+='<div class="sec"><h3>数据与文件</h3>'
+    +'<div class="li"><div class="grow">导出课表文件<div class="label">.kcb，可换机迁移或发给同学</div></div><button class="btn mini pri" data-act="export">导出</button></div>'
+    +'<div class="li"><div class="grow">导入课表文件<div class="label">选择之前导出的 .kcb</div></div><button class="btn mini" data-act="import">导入</button></div>'
+    +'<div class="li"><div class="grow">清空当前作息表课程</div></div><button class="btn mini warn" data-act="clearlessons">清空</button></div>'
+    +'<div class="li"><div class="grow">恢复默认数据<div class="label">会清掉全部自定义内容</div></div><button class="btn mini warn" data-act="resetall">恢复</button></div></div>';
+
+  h+='<p class="tip" style="margin-top:14px">数据只存在本机，卸载前记得先导出 .kcb。</p>';
+  openPanel('设置',h,bindSettings);
+}
+function bindSettings(root){
+  root.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
+    const act=b.dataset.act,id=b.dataset.id;
+    const p=activeProfile();
+    if(act==='use'){state.activeProfile=id;save()}
+    if(act==='rename'){const pr=state.profiles.find(x=>x.id===id);const n=prompt('作息表名称',pr.name);if(n){pr.name=n.trim()||pr.name;save()}}
+    if(act==='delp'){if(confirm('删除这套作息表及其课程？')){state.profiles=state.profiles.filter(x=>x.id!==id);delete state.lessons[id];if(state.activeProfile===id)state.activeProfile=state.profiles[0].id;save()}}
+    if(act==='newp'){const n=prompt('新作息表名称','新作息');if(n){const nid=uid();state.profiles.push({id:nid,name:n,periods:[]});state.lessons[nid]={w1:{},w2:{}};state.activeProfile=nid;save()}}
+    if(act==='refp'){const nid=uid();state.profiles.push({id:nid,name:'参考作息'+(state.profiles.length+1),periods:REF_PERIODS.map(x=>({id:uid(),name:x[0],start:x[1],end:x[2],kind:x[3],remind:true}))});state.lessons[nid]={w1:{},w2:{}};save()}
+    if(act==='newper'){p.periods.push({id:uid(),name:'新节次',start:'08:00',end:'08:45',kind:'lesson',remind:true});save()}
+    if(act==='resetper'){if(confirm('把当前作息表换成参考作息？课程安排保留。')){p.periods=REF_PERIODS.map(x=>({id:uid(),name:x[0],start:x[1],end:x[2],kind:x[3],remind:true}));save()}}
+    if(act==='delper'){p.periods=p.periods.filter(x=>x.id!==id);save()}
+    if(act==='kind'){const per=p.periods.find(x=>x.id===id);per.kind=per.kind==='break'?'lesson':'break';save()}
+    if(act==='up'||act==='down'){const i=p.periods.findIndex(x=>x.id===id);const j=act==='up'?i-1:i+1;if(j>=0&&j<p.periods.length){[p.periods[i],p.periods[j]]=[p.periods[j],p.periods[i]];save()}}
+    if(act==='recolor'){const s=state.subjects.find(x=>x.id===id);s.color=PALETTE[(PALETTE.indexOf(s.color)+1)%PALETTE.length];save()}
+    if(act==='dels'){if(confirm('删除该科目？已排的课会变成空。')){state.subjects=state.subjects.filter(x=>x.id!==id);save()}}
+    if(act==='news'){const n=prompt('科目名称');if(n){state.subjects.push({id:uid(),name:n,color:PALETTE[state.subjects.length%PALETTE.length]});save()}}
+    if(act==='toggleremind'){state.remind.enabled=!state.remind.enabled;if(state.remind.enabled&&window.Native)Native.requestNotifPermission();save()}
+    if(act==='weekmode'){state.weekMode=id;save()}
+    if(act==='export'){exportFile();return}
+    if(act==='import'){if(window.Native)Native.openFile();else alert('请在 App 内使用');return}
+    if(act==='clearlessons'){if(confirm('清空这套作息表下所有课程？')){state.lessons[p.id]={w1:{},w2:{}};save()}}
+    if(act==='resetall'){if(confirm('恢复默认数据？自定义内容会全部丢失。')){state=defaultState();save()}}
+    settings();
+  });
+  const lead=$('#leadInput',root);if(lead)lead.onchange=()=>{state.remind.lead=Math.max(0,Math.min(60,+lead.value||0));save()};
+  const term=$('#termInput',root);if(term)term.onchange=()=>{state.termStart=term.value;save()};
+  root.querySelectorAll('input[data-pk]').forEach(inp=>inp.onchange=()=>{
+    const per=activeProfile().periods.find(x=>x.id===inp.dataset.pid);
+    per[inp.dataset.pk]=inp.value.trim()||per[inp.dataset.pk];save();
+  });
+  root.querySelectorAll('input[data-sk]').forEach(inp=>inp.onchange=()=>{
+    const s=state.subjects.find(x=>x.id===inp.dataset.sk);s.name=inp.value.trim()||s.name;save();
+  });
+}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+
+/* ---------- .kcb 文件 ---------- */
+function hash8(str){let h=5381;for(let i=0;i<str.length;i++){h=((h*33)^str.charCodeAt(i))>>>0}let h2=2166136261;for(let i=0;i<str.length;i++){h2=((h2^str.charCodeAt(i))*16777619)>>>0}return (h.toString(16)+h2.toString(16)).slice(0,8)}
+function buildFile(){
+  const payload=JSON.stringify({
+    app:'kcb-timetable',version:state.version,profiles:state.profiles,activeProfile:state.activeProfile,
+    subjects:state.subjects,lessons:state.lessons,weekMode:state.weekMode,termStart:state.termStart,remind:state.remind
+  });
+  const head=['KCB','version=1','created='+new Date().toISOString(),'checksum='+hash8(payload),'---'].join('\n');
+  return head+'\n'+payload+'\n';
+}
+function exportFile(){
+  const text=buildFile();
+  const name='课程表-'+isoDate(new Date())+'.kcb';
+  if(window.Native){Native.saveFile(name,text)}else{
+    const a=document.createElement('a');a.href='data:text/plain;charset=utf-8,'+encodeURIComponent(text);a.download=name;a.click();
+  }
+}
+window.__onFileContent=function(text){
+  const r=parseFile(text);
+  if(!r.ok){alert('导入失败：'+r.msg);return}
+  if(!confirm('导入这套课表？\n作息表：'+r.data.profiles.map(p=>p.name).join('、')+'\n当前课表会被覆盖。'))return;
+  applyImport(r.data);
+  alert('导入完成');
+  $('#panel').classList.add('hide');render();
+};
+function parseFile(text){
+  try{
+    text=String(text).replace(/^\uFEFF/,'');
+    const idx=text.indexOf('---');
+    if(!text.startsWith('KCB')||idx<0)return{ok:false,msg:'不是 .kcb 文件'};
+    const head=text.slice(0,idx).split(/\r?\n/);
+    const meta={};head.forEach(l=>{const m=l.match(/^(\w+)=(.*)$/);if(m)meta[m[1]]=m[2]});
+    if(meta.version&&Number(meta.version)>1)return{ok:false,msg:'文件版本过高，请升级 App'};
+    const payload=text.slice(idx+3).trim();
+    if(meta.checksum&&hash8(payload)!==meta.checksum)return{ok:false,msg:'文件不完整或已被修改'};
+    const data=JSON.parse(payload);
+    if(!data.profiles||!data.profiles.length)return{ok:false,msg:'文件里没有作息表'};
+    return{ok:true,data};
+  }catch(e){return{ok:false,msg:'文件格式有误'}}
+}
+function applyImport(d){
+  const s={
+    version:1,profiles:d.profiles,activeProfile:d.activeProfile||d.profiles[0].id,
+    subjects:d.subjects||[],lessons:d.lessons||{},weekMode:d.weekMode||'auto',
+    termStart:d.termStart||isoDate(new Date()),remind:d.remind||{enabled:true,lead:5}
+  };
+  state=migrate(s);save();
+}
+window.__onSaved=function(ok,msg){if(msg)alert(msg);if(ok)render()};
+
+/* ---------- 提醒排程 ---------- */
+function syncReminders(){
+  if(!window.Native||!window.Native.setReminders)return;
+  if(!state.remind.enabled)return Native.setReminders('[]');
+  const list=[];const lead=(state.remind.lead||0)*60000;
+  for(let d=0;d<7;d++){
+    const date=new Date();date.setDate(date.getDate()+d);
+    const w='w'+weekOf(date);
+    const p=activeProfile();
+    const data=(state.lessons[p.id]||{})[w]||{};
+    const dayIdx=(date.getDay()+6)%7;
+    p.periods.forEach(per=>{
+      if(per.kind!=='lesson'||per.remind===false)return;
+      const sid=(data[dayIdx]||{})[per.id];if(!sid)return;
+      const sub=subjectById(sid);if(!sub)return;
+      const [hh,mm]=per.start.split(':').map(Number);
+      const at=new Date(date.getFullYear(),date.getMonth(),date.getDate(),hh,mm||0,0,0).getTime()-lead;
+      if(at<Date.now()+20000)return;
+      list.push({at:at,title:sub.name+' · '+per.name,text:per.start+'–'+per.end+'　'+dayNames[dayIdx]});
+    });
+  }
+  Native.setReminders(JSON.stringify(list.slice(0,80)));
+}
+
+/* ---------- 启动 ---------- */
+$('#btnGrid').onclick=()=>{view=view==='day'?'grid':'day';render()};
+$('#btnSet').onclick=()=>settings();
+$('#btnProfile').onclick=()=>{
+  if(state.profiles.length<2)return settings();
+  const i=state.profiles.findIndex(p=>p.id===state.activeProfile);
+  state.activeProfile=state.profiles[(i+1)%state.profiles.length].id;save();render();
+};
+$('#btnWeek').onclick=()=>{
+  const sheet=$('#sheet');const mask=$('#sheetmask');
+  const cur=state.weekMode;
+  let h='<h4>显示哪一周的课</h4><div class="picker">';
+  h+='<button class="pk'+(cur==='auto'?' on':'')+'" data-m="auto"><span class="dot" style="background:var(--brand)"></span>自动（按开学日期）</button>';
+  h+='<button class="pk'+(cur==='1'?' on':'')+'" data-m="1"><span class="dot" style="background:var(--brand)"></span>单周</button>';
+  h+='<button class="pk'+(cur==='2'?' on':'')+'" data-m="2"><span class="dot" style="background:var(--brand)"></span>双周</button>';
+  h+='</div><div class="foot"><button class="btn pri" id="wkClose">关闭</button></div>';
+  sheet.innerHTML=h;mask.classList.remove('hide');
+  sheet.querySelectorAll('.pk').forEach(b=>b.onclick=()=>{state.weekMode=b.dataset.m;save();mask.classList.add('hide');render()});
+  $('#wkClose').onclick=()=>mask.classList.add('hide');
+};
+render();
+setTimeout(syncReminders,800);
+window.addEventListener('focus',syncReminders);
+
+window.__back=function(){
+  const mask=$('#sheetmask'),panel=$('#panel');
+  if(!mask.classList.contains('hide')){mask.classList.add('hide');return true}
+  if(!panel.classList.contains('hide')){panel.classList.add('hide');render();return true}
+  if(view==='grid'){view='day';render();return true}
+  return false;
+};
+</script>
+</body>
+</html>
