@@ -11,39 +11,62 @@ WORK="$OUT/out"
 export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}"
 export PATH="$JAVA_HOME/bin:$PATH"
 
+# 依赖：首次构建自动下载 ML Kit（约 30MB，之后走本地缓存）
+if [ ! -d "$ROOT/third_party/x" ]; then
+  echo "[0/7] 拉取 ML Kit 依赖"
+  python3 "$ROOT/tools/mldeps.py" fetch
+fi
+
 rm -rf "$WORK"
 mkdir -p "$WORK/res" "$WORK/classes" "$WORK/dex" "$OUT"
 
-echo "[1/6] 编译资源"
+echo "[1/7] 整理依赖"
+python3 "$ROOT/tools/mldeps.py" layout "$WORK"
+
+echo "[2/7] 编译资源"
 "$BT/aapt2" compile --dir "$ROOT/app/src/main/res" -o "$WORK/res.zip"
 
-echo "[2/6] 链接资源与清单"
+echo "[3/7] 合并 assets"
+rm -rf "$WORK/assets"
+mkdir -p "$WORK/assets"
+cp -r "$ROOT/app/src/main/assets/." "$WORK/assets/"
+if [ -d "$WORK/deps/assets" ]; then
+  cp -rn "$WORK/deps/assets/." "$WORK/assets/" 2>/dev/null || true
+fi
+
+echo "[4/7] 链接资源与清单"
 "$BT/aapt2" link \
   -o "$WORK/base.apk" \
   -I "$AJ" \
   --manifest "$ROOT/app/src/main/AndroidManifest.xml" \
-  -A "$ROOT/app/src/main/assets" \
+  -A "$WORK/assets" \
   --min-sdk-version 23 \
   --target-sdk-version 34 \
+  --no-version-vectors \
   "$WORK/res.zip"
 
-echo "[3/6] 编译 Java"
+echo "[5/7] 编译 Java"
 find "$ROOT/app/src/main/java" -name '*.java' > "$WORK/sources.txt"
-javac -nowarn -source 1.8 -target 1.8 -bootclasspath "$AJ" -classpath "$AJ" \
+CP="$AJ:$(paste -sd: "$WORK/deps/classpath.txt")"
+javac -nowarn -source 1.8 -target 1.8 -bootclasspath "$AJ" -classpath "$CP" \
   -encoding UTF-8 -d "$WORK/classes" @"$WORK/sources.txt"
 
-echo "[4/6] 生成 dex"
+echo "[6/7] 生成 dex"
 find "$WORK/classes" -name '*.class' > "$WORK/classes.txt"
-"$BT/d8" --lib "$AJ" --min-api 23 --output "$WORK/dex" @"$WORK/classes.txt"
+mapfile -t DEPS < "$WORK/deps/classpath.txt"
+"$BT/d8" --lib "$AJ" --min-api 23 --output "$WORK/dex" @"$WORK/classes.txt" "${DEPS[@]}"
 
 cd "$WORK"
 cp base.apk unsigned.apk
-zip -q -j unsigned.apk dex/classes.dex
+zip -q -j unsigned.apk dex/*.dex
+if [ -d "$WORK/deps/lib" ]; then
+  rm -rf lib && cp -r "$WORK/deps/lib" lib
+  zip -q -r unsigned.apk lib
+fi
 
-echo "[5/6] 对齐"
+echo "[7/7] 对齐与签名"
 "$BT/zipalign" -f -p 4 unsigned.apk aligned.apk
 
-echo "[6/6] 签名"
 KS="$ROOT/keystore/kcb-release.jks"
 if [ ! -f "$KS" ]; then
   mkdir -p "$ROOT/keystore"

@@ -24,6 +24,7 @@ public class MainActivity extends Activity {
     private static final int REQ_CREATE = 1001;
     private static final int REQ_OPEN = 1002;
     private static final int REQ_NOTIF = 1003;
+    private static final int REQ_OCR = 1004;
 
     private WebView web;
     private String pendingContent = null;
@@ -123,7 +124,30 @@ public class MainActivity extends Activity {
         } else if (req == REQ_OPEN) {
             String t = readUri(uri);
             if (t != null) deliverImport(t);
+        } else if (req == REQ_OCR) {
+            runOcr(uri);
         }
+    }
+
+    private void runOcr(final Uri uri) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    String json = Ocr.recognize(MainActivity.this, uri);
+                    final String js = "window.__onOcrResult&&window.__onOcrResult(" + org.json.JSONObject.quote(json) + ")";
+                    runOnUiThread(new Runnable() {
+                        public void run() { web.evaluateJavascript(js, null); }
+                    });
+                } catch (final Throwable e) {
+                    final String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            web.evaluateJavascript("window.__onOcrError&&window.__onOcrError(" + org.json.JSONObject.quote(msg) + ")", null);
+                        }
+                    });
+                }
+            }
+        }).start();
     }
 
     @Override
@@ -188,6 +212,22 @@ public class MainActivity extends Activity {
                         startActivityForResult(i, REQ_OPEN);
                     } catch (Exception e) {
                         toastMsg("没有可用的文件选择器");
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void pickImageForOcr() {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("image/*");
+                    try {
+                        startActivityForResult(i, REQ_OCR);
+                    } catch (Exception e) {
+                        toastMsg("没有可用的图片选择器");
                     }
                 }
             });
