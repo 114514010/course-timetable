@@ -1,116 +1,1226 @@
 package org.wyx.kcb;
 
-import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.DatePickerDialog;
+import android.app.ProgressDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.webkit.JavascriptInterface;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TableLayout;
+import android.widget.TableRow;
+import android.widget.TextView;
 import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
 
+/** 全 Java 原生界面：没有 WebView，没有 html。 */
 public class MainActivity extends Activity {
 
-    private static final int REQ_CREATE = 1001;
-    private static final int REQ_OPEN = 1002;
-    private static final int REQ_NOTIF = 1003;
-    private static final int REQ_OCR = 1004;
+    static final int REQ_OCR = 1004, REQ_EXPORT = 1005, REQ_IMPORT = 1006;
 
-    private WebView web;
-    private String pendingContent = null;
-    private boolean pageReady = false;
-    private String pendingImport = null;
+    static final int C_BG = 0xFFF3F4F6, C_CARD = 0xFFFFFFFF, C_ACCENT = 0xFF4A7CF7,
+            C_TEXT = 0xFF22262C, C_SUB = 0xFF8A9099, C_LINE = 0xFFE7E9ED, C_SOFT = 0xFFF0F2F5;
+
+    Store store;
+    int selDay = 0;
+    boolean weekMode = false;
+    boolean settingsMode = false;
+
+    FrameLayout body;
+    LinearLayout tabsBar, chipsBar;
+    TextView titleView, subView;
+    TextView settingsBtn;
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        web = new WebView(this);
-        WebSettings s = web.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setAllowFileAccess(true);
-        s.setAllowContentAccess(true);
-        s.setTextZoom(100);
-        web.setBackgroundColor(0xFFF2F5FA);
-        web.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                pageReady = true;
-                if (pendingImport != null) {
-                    deliverImport(pendingImport);
-                    pendingImport = null;
+        store = Store.load(this);
+        Reminders.createChannel(this);
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 77);
+            } catch (Exception ignored) {
+            }
+        }
+        Calendar c = Calendar.getInstance();
+        int dow = c.get(Calendar.DAY_OF_WEEK);
+        selDay = (dow == Calendar.SUNDAY) ? 6 : dow - 2;
+        setContentView(buildRoot());
+        render();
+    }
+
+    /* ================= 基础组件 ================= */
+
+    int dp(float v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    GradientDrawable box(int color, float radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radius));
+        return g;
+    }
+
+    GradientDrawable boxStroke(int color, float radius, int stroke, int strokeColor) {
+        GradientDrawable g = box(color, radius);
+        g.setStroke(dp(stroke), strokeColor);
+        return g;
+    }
+
+    TextView tv(String text, float size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    TextView chip(String text, boolean active) {
+        TextView t = tv(text, 13, active ? Color.WHITE : C_TEXT, false);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(12), dp(7), dp(12), dp(7));
+        t.setBackground(box(active ? C_ACCENT : C_CARD, 16));
+        if (!active) t.setBackground(boxStroke(C_CARD, 16, 1, C_LINE));
+        return t;
+    }
+
+    LinearLayout row() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    LinearLayout col() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    LinearLayout.LayoutParams lp(int w, int h) {
+        return new LinearLayout.LayoutParams(w < 0 ? ViewGroup.LayoutParams.MATCH_PARENT : (w == 0 ? 0 : dp(w)),
+                h < 0 ? ViewGroup.LayoutParams.WRAP_CONTENT : dp(h));
+    }
+
+    void addSpace(LinearLayout parent, int h) {
+        View v = new View(this);
+        parent.addView(v, lp(-1, h));
+    }
+
+    LinearLayout card() {
+        LinearLayout c = col();
+        c.setBackground(boxStroke(C_CARD, 14, 1, C_LINE));
+        c.setPadding(dp(14), dp(12), dp(14), dp(12));
+        return c;
+    }
+
+    /* ================= 根布局 ================= */
+
+    View buildRoot() {
+        LinearLayout root = col();
+        root.setBackgroundColor(C_BG);
+
+        LinearLayout head = row();
+        head.setPadding(dp(16), dp(14), dp(12), dp(6));
+        titleView = tv("课程表", 21, C_TEXT, true);
+        head.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        settingsBtn = tv("设置", 14, C_ACCENT, false);
+        settingsBtn.setPadding(dp(10), dp(8), dp(6), dp(8));
+        settingsBtn.setOnClickListener(v -> {
+            settingsMode = !settingsMode;
+            render();
+        });
+        head.addView(settingsBtn);
+        root.addView(head);
+
+        subView = tv("", 12, C_SUB, false);
+        subView.setPadding(dp(16), 0, dp(16), dp(8));
+        root.addView(subView);
+
+        chipsBar = row();
+        chipsBar.setPadding(dp(12), 0, dp(12), dp(6));
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.addView(chipsBar);
+        root.addView(chipScroll, lp(-1, 44));
+
+        tabsBar = row();
+        tabsBar.setPadding(dp(8), 0, dp(8), dp(4));
+        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        tabScroll.addView(tabsBar);
+        root.addView(tabScroll, lp(-1, 44));
+
+        body = new FrameLayout(this);
+        root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return root;
+    }
+
+    void render() {
+        if (settingsMode) {
+            titleView.setText("设置");
+            settingsBtn.setText("返回");
+            chipsBar.setVisibility(View.GONE);
+            tabsBar.setVisibility(View.GONE);
+            subView.setText("改完自动保存");
+            body.removeAllViews();
+            body.addView(buildSettings());
+            return;
+        }
+        titleView.setText("课程表");
+        settingsBtn.setText("设置");
+        chipsBar.setVisibility(View.VISIBLE);
+        tabsBar.setVisibility(View.VISIBLE);
+        subView.setText(store.activeProfile() == null ? "" : (store.activeProfile().optString("name")
+                + " · 第" + weekNo() + "周 · " + (store.currentParity() == 1 ? "单周" : "双周")));
+        buildChips();
+        buildTabs();
+        body.removeAllViews();
+        body.addView(weekMode ? buildWeekGrid() : buildDayView());
+    }
+
+    int weekNo() {
+        try {
+            String ts = store.state.optString("termStart", "");
+            SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            Date start = f.parse(ts);
+            long days = (Store.startOfDay(new Date()) - Store.startOfDay(start)) / 86400000L;
+            return (int) (days / 7) + 1;
+        } catch (Exception e) {
+            return 1;
+        }
+    }
+
+    void buildChips() {
+        chipsBar.removeAllViews();
+        JSONObject p = store.activeProfile();
+        TextView prof = chip(p == null ? "作息表" : p.optString("name"), false);
+        prof.setOnClickListener(v -> switchProfile());
+        chipsBar.addView(prof);
+
+        View gap = new View(this);
+        chipsBar.addView(gap, lp(8, 1));
+
+        TextView par = chip(store.currentParity() == 1 ? "单周" : "双周", false);
+        par.setOnClickListener(v -> {
+            String m = store.state.optString("weekMode", "auto");
+            if ("auto".equals(m)) setString("weekMode", "1");
+            else if ("1".equals(m)) setString("weekMode", "2");
+            else setString("weekMode", "auto");
+            render();
+        });
+        chipsBar.addView(par);
+
+        View gap2 = new View(this);
+        chipsBar.addView(gap2, lp(8, 1));
+
+        TextView mode = chip(weekMode ? "全周" : "单日", weekMode);
+        mode.setOnClickListener(v -> {
+            weekMode = !weekMode;
+            render();
+        });
+        chipsBar.addView(mode);
+
+        View gap3 = new View(this);
+        chipsBar.addView(gap3, lp(8, 1));
+
+        TextView ocr = chip("识别课表", true);
+        ocr.setOnClickListener(v -> pickImageForOcr());
+        chipsBar.addView(ocr);
+    }
+
+    void buildTabs() {
+        tabsBar.removeAllViews();
+        for (int i = 0; i < 7; i++) {
+            TextView t = chip(Store.DAY_NAMES[i], i == selDay && !weekMode);
+            final int d = i;
+            t.setOnClickListener(v -> {
+                selDay = d;
+                weekMode = false;
+                render();
+            });
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+            p.rightMargin = dp(6);
+            tabsBar.addView(t, p);
+        }
+    }
+
+    /* ================= 单日视图 ================= */
+
+    View buildDayView() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = col();
+        list.setPadding(dp(12), dp(6), dp(12), dp(24));
+
+        JSONArray periods = store.periods();
+        if (periods.length() == 0) {
+            list.addView(emptyHint("还没有节次，去设置里加一节"));
+        }
+        for (int i = 0; i < periods.length(); i++) {
+            JSONObject p = periods.optJSONObject(i);
+            if (p == null) continue;
+            String pid = p.optString("id");
+            boolean isBreak = "break".equals(p.optString("kind"));
+            String sid = store.cell(selDay, pid);
+            JSONObject sub = store.subjectById(sid);
+
+            LinearLayout line = row();
+            line.setPadding(0, dp(3), 0, dp(3));
+
+            LinearLayout timeCol = col();
+            timeCol.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(dp(60), ViewGroup.LayoutParams.MATCH_PARENT);
+            TextView nm = tv(p.optString("name"), 12, C_SUB, false);
+            nm.setGravity(Gravity.CENTER);
+            TextView tm = tv(p.optString("start") + "\n" + p.optString("end"), 10, C_SUB, false);
+            tm.setGravity(Gravity.CENTER);
+            timeCol.addView(nm);
+            timeCol.addView(tm);
+            line.addView(timeCol, tlp);
+
+            LinearLayout cellCard = col();
+            cellCard.setGravity(Gravity.CENTER_VERTICAL);
+            cellCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+            if (isBreak) {
+                cellCard.setBackground(box(C_SOFT, 12));
+                TextView t = tv(p.optString("name"), 13, C_SUB, false);
+                cellCard.addView(t);
+            } else if (sub != null) {
+                cellCard.setBackground(box(C_CARD, 12));
+                View bar = new View(this);
+                bar.setBackground(box(parseColor(sub.optString("color", "#4A7CF7")), 6));
+                ViewGroup.MarginLayoutParams blp = new ViewGroup.MarginLayoutParams(dp(4), dp(20));
+                blp.rightMargin = dp(10);
+                LinearLayout inner = row();
+                inner.addView(bar, blp);
+                inner.addView(tv(sub.optString("name"), 16, C_TEXT, true));
+                cellCard.addView(inner);
+            } else {
+                cellCard.setBackground(boxStroke(C_CARD, 12, 1, C_LINE));
+                cellCard.addView(tv("空", 14, C_SUB, false));
+            }
+            if (!isBreak) {
+                final String fpid = pid;
+                cellCard.setOnClickListener(v -> pickSubject(selDay, fpid));
+            }
+            line.addView(cellCard, new LinearLayout.LayoutParams(0, dp(isBreak ? 42 : 56), 1f));
+            list.addView(line);
+        }
+        sv.addView(list);
+        return sv;
+    }
+
+    TextView emptyHint(String s) {
+        TextView t = tv(s, 13, C_SUB, false);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, dp(30), 0, dp(30));
+        return t;
+    }
+
+    /* ================= 全周视图 ================= */
+
+    View buildWeekGrid() {
+        ScrollView vs = new ScrollView(this);
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        TableLayout table = new TableLayout(this);
+        table.setPadding(dp(8), dp(6), dp(8), dp(20));
+
+        TableRow head = new TableRow(this);
+        head.addView(gridCell("", 44, true, 0, false));
+        for (int d = 0; d < 7; d++) {
+            head.addView(gridCell(Store.DAY_NAMES[d].replace("周", ""), 72, true, 0, false));
+        }
+        table.addView(head);
+
+        JSONArray periods = store.periods();
+        for (int i = 0; i < periods.length(); i++) {
+            JSONObject p = periods.optJSONObject(i);
+            if (p == null) continue;
+            TableRow tr = new TableRow(this);
+            tr.addView(gridCell(p.optString("name"), 44, true, 0, false));
+            for (int d = 0; d < 7; d++) {
+                String sid = store.cell(d, p.optString("id"));
+                JSONObject sub = store.subjectById(sid);
+                TextView cell = gridCell(sub == null ? "" : sub.optString("name"), 72, false,
+                        sub == null ? C_CARD : parseColor(sub.optString("color", "#4A7CF7")), sub != null);
+                final int day = d;
+                final String pid = p.optString("id");
+                final boolean isBreak = "break".equals(p.optString("kind"));
+                if (!isBreak) cell.setOnClickListener(v -> pickSubject(day, pid));
+                tr.addView(cell);
+            }
+            table.addView(tr);
+        }
+        hs.addView(table);
+        vs.addView(hs);
+        return vs;
+    }
+
+    TextView gridCell(String text, int w, boolean headStyle, int color, boolean colored) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(headStyle ? 12 : 12);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(3), dp(10), dp(3), dp(10));
+        if (headStyle) {
+            t.setTextColor(C_SUB);
+            t.setBackground(box(C_BG, 8));
+        } else if (colored) {
+            t.setTextColor(Color.WHITE);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            t.setBackground(box(color, 8));
+        } else {
+            t.setTextColor(C_SUB);
+            t.setBackground(boxStroke(C_CARD, 8, 1, C_LINE));
+        }
+        TableRow.LayoutParams p = new TableRow.LayoutParams(dp(w), ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.setMargins(dp(2), dp(2), dp(2), dp(2));
+        t.setLayoutParams(p);
+        return t;
+    }
+
+    int parseColor(String s) {
+        try {
+            return Color.parseColor(s);
+        } catch (Exception e) {
+            return C_ACCENT;
+        }
+    }
+
+    /* ================= 选科目 ================= */
+
+    void pickSubject(int day, String periodId) {
+        JSONArray subs = store.subjects();
+        final List<String> names = new ArrayList<String>();
+        final List<String> ids = new ArrayList<String>();
+        names.add("新建科目…");
+        ids.add("");
+        names.add("清空这一节");
+        ids.add("-");
+        for (int i = 0; i < subs.length(); i++) {
+            JSONObject s = subs.optJSONObject(i);
+            if (s == null) continue;
+            names.add(s.optString("name"));
+            ids.add(s.optString("id"));
+        }
+        String cur = store.cell(day, periodId);
+        JSONObject curSub = store.subjectById(cur);
+        String title = Store.DAY_NAMES[day] + " · " + periodName(periodId)
+                + (curSub == null ? "" : "（当前：" + curSub.optString("name") + "）");
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setItems(names.toArray(new String[0]), (d, which) -> {
+                    String id = ids.get(which);
+                    if ("".equals(id)) {
+                        prompt("新建科目", "", name -> addSubject(name, day, periodId));
+                    } else if ("-".equals(id)) {
+                        store.setCell(day, periodId, "", this);
+                        afterEdit();
+                    } else {
+                        store.setCell(day, periodId, id, this);
+                        afterEdit();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    String periodName(String pid) {
+        JSONArray ps = store.periods();
+        for (int i = 0; i < ps.length(); i++) {
+            JSONObject p = ps.optJSONObject(i);
+            if (p != null && p.optString("id").equals(pid)) return p.optString("name");
+        }
+        return "";
+    }
+
+    void addSubject(String name, Integer day, String periodId) {
+        try {
+            JSONObject s = new JSONObject();
+            String id = Store.uid();
+            s.put("id", id);
+            s.put("name", name);
+            s.put("color", Store.PALETTE[store.subjects().length() % Store.PALETTE.length]);
+            store.state.getJSONArray("subjects").put(s);
+            if (periodId != null && day != null) store.setCell(day, periodId, id, this);
+            else store.save(this);
+            afterEdit();
+        } catch (Exception e) {
+            toast("保存失败");
+        }
+    }
+
+    void afterEdit() {
+        store.save(this);
+        scheduleReminders();
+        render();
+    }
+
+    /* ================= 设置 ================= */
+
+    View buildSettings() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = col();
+        list.setPadding(dp(14), dp(8), dp(14), dp(30));
+
+        // 识别
+        LinearLayout idCard = card();
+        idCard.addView(sectionTitle("照片识别"));
+        idCard.addView(subNote("拍课表照片 → 自动认成表格。离线完成，不联网；认不出会显示原始文字。"));
+        LinearLayout btns = row();
+        TextView b1 = actionBtn("选照片识别", true);
+        b1.setOnClickListener(v -> pickImageForOcr());
+        TextView b2 = actionBtn("粘贴文字导入", false);
+        b2.setOnClickListener(v -> pastePanel());
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(42));
+        bp.weight = 1;
+        btns.addView(b1, bp);
+        LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(0, dp(42));
+        bp2.weight = 1;
+        bp2.leftMargin = dp(8);
+        btns.addView(b2, bp2);
+        idCard.addView(btns);
+        list.addView(idCard);
+        addSpace(list, 10);
+
+        // 作息表
+        LinearLayout pfCard = card();
+        pfCard.addView(sectionTitle("作息表"));
+        JSONObject p = store.activeProfile();
+        pfCard.addView(subNote("当前：" + (p == null ? "无" : p.optString("name")) + " · 共 " + store.periods().length() + " 节"));
+        LinearLayout pfRow = row();
+        TextView sw = actionBtn("切换 / 新建", false);
+        sw.setOnClickListener(v -> switchProfile());
+        TextView rn = actionBtn("重命名", false);
+        rn.setOnClickListener(v -> {
+            JSONObject cp = store.activeProfile();
+            if (cp == null) return;
+            prompt("作息表名称", cp.optString("name"), name -> {
+                try {
+                    cp.put("name", name);
+                } catch (Exception ignored) {
+                }
+                afterEdit();
+            });
+        });
+        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, dp(42));
+        p1.weight = 1;
+        pfRow.addView(sw, p1);
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, dp(42));
+        p2.weight = 1;
+        p2.leftMargin = dp(8);
+        pfRow.addView(rn, p2);
+        pfCard.addView(pfRow);
+        list.addView(pfCard);
+        addSpace(list, 10);
+
+        // 节次
+        LinearLayout perCard = card();
+        perCard.addView(sectionTitle("节次"));
+        JSONArray ps = store.periods();
+        for (int i = 0; i < ps.length(); i++) {
+            final JSONObject po = ps.optJSONObject(i);
+            if (po == null) continue;
+            LinearLayout r = row();
+            r.setPadding(0, dp(6), 0, dp(6));
+            LinearLayout texts = col();
+            texts.addView(tv(po.optString("name"), 14, C_TEXT, false));
+            texts.addView(tv(po.optString("start") + " - " + po.optString("end")
+                    + ("break".equals(po.optString("kind")) ? " · 休息" : ""), 11, C_SUB, false));
+            r.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView edit = tv("改", 13, C_ACCENT, false);
+            edit.setPadding(dp(10), dp(6), dp(10), dp(6));
+            edit.setOnClickListener(v -> editPeriod(po));
+            r.addView(edit);
+            TextView del = tv("删", 13, 0xFFE0654F, false);
+            del.setPadding(dp(10), dp(6), dp(4), dp(6));
+            del.setOnClickListener(v -> confirm("删除节次「" + po.optString("name") + "」？", () -> {
+                JSONArray arr = store.activeProfile().optJSONArray("periods");
+                JSONArray out = new JSONArray();
+                for (int k = 0; k < arr.length(); k++) {
+                    JSONObject o = arr.optJSONObject(k);
+                    if (o != null && !o.optString("id").equals(po.optString("id"))) out.put(o);
+                }
+                try {
+                    store.activeProfile().put("periods", out);
+                } catch (Exception ignored) {
+                }
+                afterEdit();
+            }));
+            r.addView(del);
+            perCard.addView(r);
+            if (i < ps.length() - 1) {
+                View ln = new View(this);
+                ln.setBackgroundColor(C_LINE);
+                perCard.addView(ln, lp(-1, 1));
+            }
+        }
+        TextView addP = actionBtn("＋ 添加节次", false);
+        addP.setOnClickListener(v -> editPeriod(null));
+        perCard.addView(addP);
+        list.addView(perCard);
+        addSpace(list, 10);
+
+        // 科目
+        LinearLayout subCard = card();
+        subCard.addView(sectionTitle("科目"));
+        JSONArray subs = store.subjects();
+        for (int i = 0; i < subs.length(); i++) {
+            final JSONObject s = subs.optJSONObject(i);
+            if (s == null) continue;
+            LinearLayout r = row();
+            r.setPadding(0, dp(6), 0, dp(6));
+            View dot = new View(this);
+            dot.setBackground(box(parseColor(s.optString("color", "#4A7CF7")), 5));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(10), dp(10));
+            dlp.rightMargin = dp(8);
+            r.addView(dot, dlp);
+            r.addView(tv(s.optString("name"), 14, C_TEXT, false),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView edit = tv("改", 13, C_ACCENT, false);
+            edit.setPadding(dp(10), dp(6), dp(10), dp(6));
+            edit.setOnClickListener(v -> editSubject(s));
+            r.addView(edit);
+            TextView del = tv("删", 13, 0xFFE0654F, false);
+            del.setPadding(dp(10), dp(6), dp(4), dp(6));
+            del.setOnClickListener(v -> confirm("删除科目「" + s.optString("name") + "」？已排的课会清空。", () -> {
+                try {
+                    JSONArray arr = store.state.getJSONArray("subjects");
+                    JSONArray out = new JSONArray();
+                    for (int k = 0; k < arr.length(); k++) {
+                        JSONObject o = arr.optJSONObject(k);
+                        if (o != null && !o.optString("id").equals(s.optString("id"))) out.put(o);
+                    }
+                    store.state.put("subjects", out);
+                    cleanLessons(s.optString("id"));
+                } catch (Exception ignored) {
+                }
+                afterEdit();
+            }));
+            r.addView(del);
+            subCard.addView(r);
+        }
+        TextView addS = actionBtn("＋ 添加科目", false);
+        addS.setOnClickListener(v -> prompt("科目名称", "", name -> addSubject(name, null, null)));
+        subCard.addView(addS);
+        list.addView(subCard);
+        addSpace(list, 10);
+
+        // 周次
+        LinearLayout wkCard = card();
+        wkCard.addView(sectionTitle("周次"));
+        LinearLayout wr = row();
+        wr.setPadding(0, dp(6), 0, dp(6));
+        LinearLayout wt = col();
+        wt.addView(tv("开学日（第1周周一）", 14, C_TEXT, false));
+        wt.addView(tv(store.state.optString("termStart", ""), 11, C_SUB, false));
+        wr.addView(wt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView we = tv("改", 13, C_ACCENT, false);
+        we.setPadding(dp(10), dp(6), dp(6), dp(6));
+        we.setOnClickListener(v -> pickTermStart());
+        wr.addView(we);
+        wkCard.addView(wr);
+
+        LinearLayout mr = row();
+        mr.setPadding(0, dp(6), 0, dp(6));
+        mr.addView(tv("单双周", 14, C_TEXT, false),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mr.addView(tv(weekModeLabel(), 13, C_ACCENT, false));
+        mr.setOnClickListener(v -> {
+            String m = store.state.optString("weekMode", "auto");
+            if ("auto".equals(m)) setString("weekMode", "1");
+            else if ("1".equals(m)) setString("weekMode", "2");
+            else setString("weekMode", "auto");
+            render();
+        });
+        wkCard.addView(mr);
+        list.addView(wkCard);
+        addSpace(list, 10);
+
+        // 提醒
+        LinearLayout rmCard = card();
+        rmCard.addView(sectionTitle("上课提醒"));
+        JSONObject rj = store.state.optJSONObject("remind");
+        boolean rOn = rj == null || rj.optBoolean("enabled", true);
+        int lead = rj == null ? 5 : rj.optInt("lead", 5);
+        LinearLayout rr = row();
+        rr.setPadding(0, dp(6), 0, dp(6));
+        rr.addView(tv("提前提醒", 14, C_TEXT, false),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        rr.addView(tv((rOn ? "开" : "关") + " · 提前 " + lead + " 分钟", 13, rOn ? C_ACCENT : C_SUB, false));
+        rr.setOnClickListener(v -> reminderDialog());
+        rmCard.addView(rr);
+        list.addView(rmCard);
+        addSpace(list, 10);
+
+        // 数据
+        LinearLayout dc = card();
+        dc.addView(sectionTitle("数据"));
+        LinearLayout dr = row();
+        TextView ex = actionBtn("导出 .kcb", false);
+        ex.setOnClickListener(v -> exportKcb());
+        TextView im = actionBtn("导入 .kcb", false);
+        im.setOnClickListener(v -> importKcb());
+        LinearLayout.LayoutParams d1 = new LinearLayout.LayoutParams(0, dp(42));
+        d1.weight = 1;
+        dr.addView(ex, d1);
+        LinearLayout.LayoutParams d2 = new LinearLayout.LayoutParams(0, dp(42));
+        d2.weight = 1;
+        d2.leftMargin = dp(8);
+        dr.addView(im, d2);
+        dc.addView(dr);
+        TextView clr = actionBtn("清空本学期课程", false);
+        clr.setOnClickListener(v -> confirm("清空当前作息表的所有课程？", () -> {
+            try {
+                JSONObject cur = store.activeProfile();
+                JSONObject lessons = store.state.optJSONObject("lessons");
+                JSONObject l = new JSONObject();
+                l.put("w1", new JSONObject());
+                l.put("w2", new JSONObject());
+                lessons.put(cur.optString("id"), l);
+            } catch (Exception ignored) {
+            }
+            afterEdit();
+        }));
+        dc.addView(clr);
+        list.addView(dc);
+
+        sv.addView(list);
+        return sv;
+    }
+
+    String weekModeLabel() {
+        String m = store.state.optString("weekMode", "auto");
+        if ("1".equals(m)) return "固定单周";
+        if ("2".equals(m)) return "固定双周";
+        return "跟随开学日";
+    }
+
+    void setString(String key, String v) {
+        try {
+            store.state.put(key, v);
+        } catch (Exception ignored) {
+        }
+        afterEdit();
+    }
+
+    TextView sectionTitle(String s) {
+        TextView t = tv(s, 15, C_TEXT, true);
+        t.setPadding(0, 0, 0, dp(6));
+        return t;
+    }
+
+    TextView subNote(String s) {
+        TextView t = tv(s, 12, C_SUB, false);
+        t.setPadding(0, 0, 0, dp(8));
+        t.setLineSpacing(dp(3), 1f);
+        return t;
+    }
+
+    TextView actionBtn(String text, boolean primary) {
+        TextView t = tv(text, 14, primary ? Color.WHITE : C_TEXT, false);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(box(primary ? C_ACCENT : C_SOFT, 10));
+        t.setPadding(dp(10), dp(10), dp(10), dp(10));
+        return t;
+    }
+
+    void cleanLessons(String subjectId) {
+        try {
+            JSONObject lessons = store.state.optJSONObject("lessons");
+            java.util.Iterator<String> pit = lessons.keys();
+            while (pit.hasNext()) {
+                JSONObject l = lessons.optJSONObject(pit.next());
+                for (String wk : new String[]{"w1", "w2"}) {
+                    JSONObject w = l == null ? null : l.optJSONObject(wk);
+                    if (w == null) continue;
+                    java.util.Iterator<String> dit = w.keys();
+                    List<String> days = new ArrayList<String>();
+                    while (dit.hasNext()) days.add(dit.next());
+                    for (String dk : days) {
+                        JSONObject row = w.optJSONObject(dk);
+                        if (row == null) continue;
+                        java.util.Iterator<String> kit = row.keys();
+                        List<String> rm = new ArrayList<String>();
+                        while (kit.hasNext()) {
+                            String k = kit.next();
+                            if (subjectId.equals(row.optString(k))) rm.add(k);
+                        }
+                        for (String k : rm) row.remove(k);
+                    }
                 }
             }
-        });
-        web.addJavascriptInterface(new Bridge(), "Native");
-        web.setWebChromeClient(new WebChromeClient());
-        setContentView(web);
-
-        Reminders.createChannel(this);
-        web.loadUrl("file:///android_asset/index.html");
-
-        Intent in = getIntent();
-        if (in != null && in.getData() != null) {
-            pendingImport = readUri(in.getData());
+        } catch (Exception ignored) {
         }
     }
 
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        if (intent != null && intent.getData() != null) {
-            String t = readUri(intent.getData());
-            if (pageReady) deliverImport(t);
-            else pendingImport = t;
+    /* ================= 弹窗工具 ================= */
+
+    interface OnText {
+        void on(String s);
+    }
+
+    interface OnOk {
+        void run();
+    }
+
+    void prompt(String title, String value, OnText cb) {
+        EditText e = new EditText(this);
+        e.setText(value);
+        e.setSelection(e.getText().length());
+        e.setInputType(InputType.TYPE_CLASS_TEXT);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(dp(20), dp(8), dp(20), 0);
+        wrap.addView(e);
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(wrap)
+                .setPositiveButton("确定", (d, w) -> {
+                    String s = e.getText().toString().trim();
+                    if (!s.isEmpty()) cb.on(s);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    void confirm(String msg, OnOk cb) {
+        new AlertDialog.Builder(this)
+                .setMessage(msg)
+                .setPositiveButton("确定", (d, w) -> cb.run())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    void editPeriod(final JSONObject period) {
+        LinearLayout form = col();
+        form.setPadding(dp(20), dp(10), dp(20), 0);
+        EditText name = new EditText(this);
+        name.setHint("名称，如 第1节");
+        EditText start = new EditText(this);
+        start.setHint("开始 08:10");
+        EditText end = new EditText(this);
+        end.setHint("结束 08:55");
+        EditText kind = new EditText(this);
+        kind.setHint("类型：课 / 休息");
+        if (period != null) {
+            name.setText(period.optString("name"));
+            start.setText(period.optString("start"));
+            end.setText(period.optString("end"));
+            kind.setText("break".equals(period.optString("kind")) ? "休息" : "课");
+        } else {
+            kind.setText("课");
+            JSONArray ps = store.periods();
+            if (ps.length() > 0) {
+                JSONObject last = ps.optJSONObject(ps.length() - 1);
+                if (last != null) {
+                    String e2 = last.optString("end");
+                    int m = Store.toMin(e2) + 10;
+                    start.setText(String.format(Locale.US, "%02d:%02d", (m / 60) % 24, m % 60));
+                    end.setText(String.format(Locale.US, "%02d:%02d", ((m + 45) / 60) % 24, (m + 45) % 60));
+                }
+            }
         }
+        form.addView(name);
+        form.addView(start);
+        form.addView(end);
+        form.addView(kind);
+        new AlertDialog.Builder(this)
+                .setTitle(period == null ? "添加节次" : "修改节次")
+                .setView(form)
+                .setPositiveButton("保存", (d, w) -> {
+                    String n = name.getText().toString().trim();
+                    String s = start.getText().toString().trim();
+                    String e3 = end.getText().toString().trim();
+                    if (n.isEmpty() || s.isEmpty() || e3.isEmpty()) {
+                        toast("名称和时间都要填");
+                        return;
+                    }
+                    try {
+                        JSONObject o = period;
+                        if (o == null) {
+                            o = new JSONObject();
+                            o.put("id", Store.uid());
+                            o.put("remind", true);
+                            store.activeProfile().getJSONArray("periods").put(o);
+                        }
+                        o.put("name", n);
+                        o.put("start", s);
+                        o.put("end", e3);
+                        o.put("kind", kind.getText().toString().contains("休息") ? "break" : "lesson");
+                    } catch (Exception ex) {
+                        toast("保存失败");
+                    }
+                    afterEdit();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
-    private void deliverImport(String text) {
-        if (text == null) return;
-        web.evaluateJavascript("window.__onFileContent(" + org.json.JSONObject.quote(text) + ")", null);
+    void editSubject(final JSONObject sub) {
+        LinearLayout form = col();
+        form.setPadding(dp(20), dp(10), dp(20), 0);
+        final EditText name = new EditText(this);
+        name.setText(sub.optString("name"));
+        final EditText color = new EditText(this);
+        color.setText(sub.optString("color", "#4A7CF7"));
+        color.setHint("颜色 #4A7CF7");
+        form.addView(name);
+        form.addView(color);
+        new AlertDialog.Builder(this)
+                .setTitle("修改科目")
+                .setView(form)
+                .setPositiveButton("保存", (d, w) -> {
+                    try {
+                        String n = name.getText().toString().trim();
+                        if (!n.isEmpty()) sub.put("name", n);
+                        sub.put("color", color.getText().toString().trim());
+                    } catch (Exception ignored) {
+                    }
+                    afterEdit();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
-    private String readUri(Uri uri) {
+    void pickTermStart() {
+        Calendar c = Calendar.getInstance();
         try {
-            InputStream is = getContentResolver().openInputStream(uri);
-            if (is == null) return null;
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
-            is.close();
-            return bos.toString("UTF-8");
-        } catch (Exception e) {
-            toastMsg("读取文件失败");
-            return null;
+            SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            Date d = f.parse(store.state.optString("termStart", ""));
+            if (d != null) c.setTime(d);
+        } catch (Exception ignored) {
         }
+        new DatePickerDialog(this, (view, y, m, d) -> {
+            Calendar t = Calendar.getInstance();
+            t.set(y, m, d);
+            setString("termStart", Store.isoDate(t.getTime()));
+        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show();
     }
 
-    private void writeUri(Uri uri, String content) {
+    void reminderDialog() {
+        JSONObject rj = store.state.optJSONObject("remind");
+        boolean on = rj == null || rj.optBoolean("enabled", true);
+        int lead = rj == null ? 5 : rj.optInt("lead", 5);
+        String[] items = {"关闭提醒", "提前 5 分钟", "提前 10 分钟", "提前 15 分钟"};
+        new AlertDialog.Builder(this)
+                .setTitle(on ? "上课提醒：开" : "上课提醒：关")
+                .setItems(items, (d, which) -> {
+                    try {
+                        JSONObject r = store.state.optJSONObject("remind");
+                        if (r == null) {
+                            r = new JSONObject();
+                            store.state.put("remind", r);
+                        }
+                        if (which == 0) {
+                            r.put("enabled", false);
+                        } else {
+                            r.put("enabled", true);
+                            r.put("lead", which == 1 ? 5 : which == 2 ? 10 : 15);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    afterEdit();
+                })
+                .show();
+    }
+
+    void switchProfile() {
+        JSONArray ps = store.profiles();
+        final List<String> names = new ArrayList<String>();
+        names.add("＋ 新建作息表");
+        for (int i = 0; i < ps.length(); i++) {
+            JSONObject p = ps.optJSONObject(i);
+            names.add(p == null ? "" : p.optString("name"));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("作息表")
+                .setItems(names.toArray(new String[0]), (d, which) -> {
+                    if (which == 0) {
+                        prompt("新作息表名称", "", name -> {
+                            try {
+                                JSONObject p = new JSONObject();
+                                String id = Store.uid();
+                                p.put("id", id);
+                                p.put("name", name);
+                                JSONArray arr = new JSONArray();
+                                JSONArray cur = store.periods();
+                                for (int i = 0; i < cur.length(); i++) {
+                                    JSONObject o = cur.optJSONObject(i);
+                                    if (o == null) continue;
+                                    JSONObject cp = new JSONObject(o.toString());
+                                    cp.put("id", Store.uid());
+                                    arr.put(cp);
+                                }
+                                p.put("periods", arr);
+                                store.profiles().put(p);
+                                store.state.put("activeProfile", id);
+                            } catch (Exception ignored) {
+                            }
+                            afterEdit();
+                        });
+                    } else {
+                        JSONObject p = ps.optJSONObject(which - 1);
+                        if (p == null) return;
+                        try {
+                            store.state.put("activeProfile", p.optString("id"));
+                        } catch (Exception ignored) {
+                        }
+                        afterEdit();
+                    }
+                })
+                .show();
+    }
+
+    /* ================= 识别 ================= */
+
+    void pickImageForOcr() {
+        Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        it.addCategory(Intent.CATEGORY_OPENABLE);
+        it.setType("image/*");
         try {
-            OutputStream os = getContentResolver().openOutputStream(uri, "wt");
-            if (os == null) throw new Exception("no stream");
-            os.write(content.getBytes("UTF-8"));
-            os.flush();
-            os.close();
-            web.evaluateJavascript("window.__onSaved(true,'已导出到所选位置')", null);
-        } catch (Exception e) {
-            web.evaluateJavascript("window.__onSaved(false,'导出失败，换个目录再试')", null);
+            startActivityForResult(it, REQ_OCR);
+        } catch (ActivityNotFoundException e) {
+            toast("这台设备没有图片选择器");
         }
     }
 
-    private void toastMsg(String m) {
-        Toast.makeText(this, m, Toast.LENGTH_SHORT).show();
+    void runOcr(final Uri uri) {
+        final ProgressDialog pd = new ProgressDialog(this);
+        pd.setMessage("正在识别…");
+        pd.setCancelable(false);
+        pd.show();
+        new Thread(() -> {
+            String json = null;
+            String err = null;
+            try {
+                json = Ocr.recognize(this, uri);
+            } catch (Throwable t) {
+                err = t.getClass().getSimpleName() + ": " + t.getMessage();
+            }
+            final String fj = json;
+            final String fe = err;
+            runOnUiThread(() -> {
+                try {
+                    pd.dismiss();
+                } catch (Exception ignored) {
+                }
+                if (fe != null || fj == null) {
+                    showRaw("识别引擎出错", fe == null ? "没有返回结果" : fe, "");
+                    return;
+                }
+                OcrParser.Draft d = OcrParser.fromOcr(fj);
+                String raw = OcrParser.rawText(fj);
+                if (d == null) {
+                    showRaw("没排成表格", "识别到的文字如下。可以复制后点「粘贴文字导入」手动整理。", raw);
+                } else {
+                    confirmDraft(d);
+                }
+            });
+        }).start();
+    }
+
+    void showRaw(String title, String msg, final String raw) {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = col();
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        TextView t = tv(msg + (raw.isEmpty() ? "" : "\n\n" + raw), 13, C_TEXT, false);
+        t.setTextIsSelectable(true);
+        box.addView(t);
+        sv.addView(box);
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(sv)
+                .setPositiveButton("粘贴文字导入", (dd, w) -> pastePanel())
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    void confirmDraft(final OcrParser.Draft d) {
+        new AlertDialog.Builder(this)
+                .setTitle("识别到 " + d.summary)
+                .setItems(new String[]{"新建一张作息表导入", "覆盖当前作息表的课程"}, (dd, which) -> applyDraft(d, which == 0))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    void applyDraft(OcrParser.Draft d, boolean newProfile) {
+        try {
+            String pid;
+            JSONArray periods;
+            if (newProfile) {
+                JSONObject p = new JSONObject();
+                pid = Store.uid();
+                p.put("id", pid);
+                p.put("name", "照片导入");
+                periods = new JSONArray();
+                for (int i = 0; i < d.periods.length(); i++) {
+                    JSONObject src = d.periods.optJSONObject(i);
+                    JSONObject o = new JSONObject();
+                    o.put("id", Store.uid());
+                    o.put("name", src.optString("name"));
+                    o.put("start", src.optString("start"));
+                    o.put("end", src.optString("end"));
+                    o.put("kind", "lesson");
+                    o.put("remind", true);
+                    periods.put(o);
+                }
+                p.put("periods", periods);
+                store.profiles().put(p);
+                store.state.put("activeProfile", pid);
+            } else {
+                JSONObject cp = store.activeProfile();
+                pid = cp.optString("id");
+                periods = cp.optJSONArray("periods");
+                if (periods == null) {
+                    periods = new JSONArray();
+                    cp.put("periods", periods);
+                }
+            }
+
+            JSONObject lessons = store.state.optJSONObject("lessons");
+            JSONObject lp = new JSONObject();
+            JSONObject w1 = new JSONObject();
+            JSONObject w2 = new JSONObject();
+            lp.put("w1", w1);
+            lp.put("w2", w2);
+            lessons.put(pid, lp);
+
+            for (int i = 0; i < d.periods.length() && i < periods.length(); i++) {
+                String pidx = String.valueOf(i);
+                JSONObject per = periods.optJSONObject(i);
+                String perId = per == null ? null : per.optString("id");
+                if (perId == null) continue;
+                for (int day = 0; day < 7; day++) {
+                    JSONObject rowObj = d.cells.optJSONObject(String.valueOf(day));
+                    if (rowObj == null) continue;
+                    String name = rowObj.optString(pidx, "");
+                    if (name.isEmpty()) continue;
+                    JSONObject sub = store.subjectByName(name);
+                    String sid;
+                    if (sub == null) {
+                        sub = new JSONObject();
+                        sid = Store.uid();
+                        sub.put("id", sid);
+                        sub.put("name", name);
+                        sub.put("color", Store.PALETTE[store.subjects().length() % Store.PALETTE.length]);
+                        store.state.getJSONArray("subjects").put(sub);
+                    } else {
+                        sid = sub.optString("id");
+                    }
+                    for (JSONObject w : new JSONObject[]{w1, w2}) {
+                        JSONObject row = w.optJSONObject(String.valueOf(day));
+                        if (row == null) {
+                            row = new JSONObject();
+                            w.put(String.valueOf(day), row);
+                        }
+                        row.put(perId, sid);
+                    }
+                }
+            }
+            store.save(this);
+            scheduleReminders();
+            settingsMode = false;
+            weekMode = false;
+            render();
+            toast("已导入：" + d.summary);
+        } catch (Exception e) {
+            toast("导入失败：" + e.getMessage());
+        }
+    }
+
+    void pastePanel() {
+        EditText e = new EditText(this);
+        e.setHint("一行一节，例如：\n一 数学 数学 物理 外语 外语\n二 语文 语文 数学 地理 历史\n表头写：星期一 星期二 星期三 星期四 星期五");
+        e.setMinLines(6);
+        e.setGravity(Gravity.TOP | Gravity.START);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        ScrollView sv = new ScrollView(this);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(dp(16), dp(8), dp(16), 0);
+        wrap.addView(e);
+        sv.addView(wrap);
+        new AlertDialog.Builder(this)
+                .setTitle("粘贴文字导入")
+                .setView(sv)
+                .setPositiveButton("识别", (d, w) -> {
+                    OcrParser.Draft dr = OcrParser.fromText(e.getText().toString());
+                    if (dr == null) {
+                        toast("这段文字排不成表格，注意每行开头要有节次、每列要有科目");
+                    } else {
+                        confirmDraft(dr);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /* ================= 文件 ================= */
+
+    void exportKcb() {
+        Intent it = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        it.addCategory(Intent.CATEGORY_OPENABLE);
+        it.setType("application/octet-stream");
+        it.putExtra(Intent.EXTRA_TITLE, "课程表.kcb");
+        try {
+            startActivityForResult(it, REQ_EXPORT);
+        } catch (ActivityNotFoundException e) {
+            toast("没有文件管理器");
+        }
+    }
+
+    void importKcb() {
+        Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        it.addCategory(Intent.CATEGORY_OPENABLE);
+        it.setType("*/*");
+        try {
+            startActivityForResult(it, REQ_IMPORT);
+        } catch (ActivityNotFoundException e) {
+            toast("没有文件管理器");
+        }
+    }
+
+    String readAll(Uri uri) throws Exception {
+        InputStream in = getContentResolver().openInputStream(uri);
+        if (in == null) throw new Exception("打不开文件");
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+        in.close();
+        return bo.toString("UTF-8");
     }
 
     @Override
@@ -118,142 +1228,91 @@ public class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (req == REQ_CREATE) {
-            writeUri(uri, pendingContent == null ? "" : pendingContent);
-            pendingContent = null;
-        } else if (req == REQ_OPEN) {
-            String t = readUri(uri);
-            if (t != null) deliverImport(t);
-        } else if (req == REQ_OCR) {
+        if (req == REQ_OCR) {
             runOcr(uri);
-        }
-    }
-
-    private void runOcr(final Uri uri) {
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    String json = Ocr.recognize(MainActivity.this, uri);
-                    final String js = "window.__onOcrResult&&window.__onOcrResult(" + org.json.JSONObject.quote(json) + ")";
-                    runOnUiThread(new Runnable() {
-                        public void run() { web.evaluateJavascript(js, null); }
-                    });
-                } catch (final Throwable e) {
-                    final String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                    runOnUiThread(new Runnable() {
-                        public void run() {
-                            web.evaluateJavascript("window.__onOcrError&&window.__onOcrError(" + org.json.JSONObject.quote(msg) + ")", null);
-                        }
-                    });
-                }
+        } else if (req == REQ_EXPORT) {
+            try {
+                OutputStream out = getContentResolver().openOutputStream(uri);
+                if (out == null) throw new Exception("写不进去");
+                out.write(Kcb.build(store.state).getBytes("UTF-8"));
+                out.flush();
+                out.close();
+                toast("已导出");
+            } catch (Exception e) {
+                toast("导出失败：" + e.getMessage());
             }
-        }).start();
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
-        super.onRequestPermissionsResult(req, perms, res);
-        if (req == REQ_NOTIF) {
-            boolean ok = res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED;
-            toastMsg(ok ? "提醒已授权" : "未授权，提醒不会响，课表照常使用");
-        }
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (web == null) {
-            super.onBackPressed();
-            return;
-        }
-        web.evaluateJavascript("(function(){return window.__back?window.__back():false})()", new ValueCallback<String>() {
-            @Override
-            public void onReceiveValue(String value) {
-                if (!"true".equals(value)) {
-                    finish();
+        } else if (req == REQ_IMPORT) {
+            try {
+                Kcb.Result r = Kcb.parse(readAll(uri));
+                if (!r.ok) {
+                    toast(r.msg);
+                    return;
                 }
-            }
-        });
-    }
-
-    public class Bridge {
-        @JavascriptInterface
-        public void toast(final String msg) {
-            runOnUiThread(new Runnable() {
-                public void run() { toastMsg(msg); }
-            });
-        }
-
-        @JavascriptInterface
-        public void saveFile(final String name, final String content) {
-            pendingContent = content;
-            runOnUiThread(new Runnable() {
-                public void run() {
-                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                    i.addCategory(Intent.CATEGORY_OPENABLE);
-                    i.setType("application/octet-stream");
-                    i.putExtra(Intent.EXTRA_TITLE, name);
+                confirm("导入会替换当前全部数据，继续？", () -> {
                     try {
-                        startActivityForResult(i, REQ_CREATE);
+                        store.state = Store.migrate(r.data);
+                        store.save(this);
+                        scheduleReminders();
+                        render();
+                        toast("已导入");
                     } catch (Exception e) {
-                        toastMsg("没有可用的文件选择器");
-                    }
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void openFile() {
-            runOnUiThread(new Runnable() {
-                public void run() {
-                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                    i.addCategory(Intent.CATEGORY_OPENABLE);
-                    i.setType("*/*");
-                    try {
-                        startActivityForResult(i, REQ_OPEN);
-                    } catch (Exception e) {
-                        toastMsg("没有可用的文件选择器");
-                    }
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void pickImageForOcr() {
-            runOnUiThread(new Runnable() {
-                public void run() {
-                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                    i.addCategory(Intent.CATEGORY_OPENABLE);
-                    i.setType("image/*");
-                    try {
-                        startActivityForResult(i, REQ_OCR);
-                    } catch (Exception e) {
-                        toastMsg("没有可用的图片选择器");
-                    }
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void setReminders(final String json) {
-            Reminders.schedule(MainActivity.this, json);
-        }
-
-        @JavascriptInterface
-        public void requestNotifPermission() {
-            if (Build.VERSION.SDK_INT >= 33) {
-                runOnUiThread(new Runnable() {
-                    public void run() {
-                        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
-                        }
+                        toast("导入失败");
                     }
                 });
+            } catch (Exception e) {
+                toast("读取失败");
             }
         }
+    }
 
-        @JavascriptInterface
-        public String platform() {
-            return "android-" + Build.VERSION.SDK_INT;
+    /* ================= 提醒排程 ================= */
+
+    void scheduleReminders() {
+        try {
+            JSONObject rj = store.state.optJSONObject("remind");
+            boolean on = rj == null || rj.optBoolean("enabled", true);
+            if (!on) {
+                Reminders.schedule(this, "[]");
+                return;
+            }
+            int lead = rj == null ? 5 : rj.optInt("lead", 5);
+            JSONArray out = new JSONArray();
+            Calendar day = Calendar.getInstance();
+            for (int k = 0; k < 7 && out.length() < 70; k++) {
+                Calendar d = (Calendar) day.clone();
+                d.add(Calendar.DAY_OF_MONTH, k);
+                int dow = d.get(Calendar.DAY_OF_WEEK);
+                int idx = (dow == Calendar.SUNDAY) ? 6 : dow - 2;
+                int parity = store.parityOf(d.getTime());
+                JSONObject w = store.lessonsOf(store.activeProfile().optString("id"), parity);
+                JSONObject rowObj = w.optJSONObject(String.valueOf(idx));
+                if (rowObj == null) continue;
+                JSONArray ps = store.periods();
+                for (int i = 0; i < ps.length(); i++) {
+                    JSONObject p = ps.optJSONObject(i);
+                    if (p == null || "break".equals(p.optString("kind"))) continue;
+                    if (!p.optBoolean("remind", true)) continue;
+                    String sid = rowObj.optString(p.optString("id"), "");
+                    if (sid.isEmpty()) continue;
+                    JSONObject sub = store.subjectById(sid);
+                    if (sub == null) continue;
+                    Calendar at = (Calendar) d.clone();
+                    int m = Store.toMin(p.optString("start")) - lead;
+                    at.set(Calendar.HOUR_OF_DAY, Math.max(0, m / 60));
+                    at.set(Calendar.MINUTE, Math.max(0, m % 60));
+                    at.set(Calendar.SECOND, 0);
+                    at.set(Calendar.MILLISECOND, 0);
+                    if (at.getTimeInMillis() < System.currentTimeMillis() + 10000) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("at", at.getTimeInMillis());
+                    o.put("title", sub.optString("name") + " · " + p.optString("name"));
+                    o.put("text", p.optString("start") + " 开始，还有 " + lead + " 分钟");
+                    out.put(o);
+                    if (out.length() >= 70) break;
+                }
+            }
+            Reminders.schedule(this, out.toString());
+        } catch (Exception ignored) {
         }
     }
 }

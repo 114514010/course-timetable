@@ -48,7 +48,7 @@ echo "[4/7] 链接资源与清单"
 echo "[5/7] 编译 Java"
 find "$ROOT/app/src/main/java" -name '*.java' > "$WORK/sources.txt"
 CP="$AJ:$(paste -sd: "$WORK/deps/classpath.txt")"
-javac -nowarn -source 1.8 -target 1.8 -bootclasspath "$AJ" -classpath "$CP" \
+javac -nowarn -source 1.8 -target 1.8 -bootclasspath "$AJ:$BT/core-lambda-stubs.jar" -classpath "$CP" \
   -encoding UTF-8 -d "$WORK/classes" @"$WORK/sources.txt"
 
 echo "[6/7] 生成 dex"
