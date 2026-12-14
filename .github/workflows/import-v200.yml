@@ -1,0 +1,45 @@
+name: import-v200
+on:
+  push:
+    paths:
+      - '.github/workflows/import-v200.yml'
+  workflow_dispatch:
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: guard
+        run: |
+          if grep -q '2\.0\.0' README.md; then echo "SKIP=1" >> $GITHUB_ENV; fi
+      - name: fetch
+        if: env.SKIP != '1'
+        run: |
+          curl -fsSL -o /tmp/pkg.tgz https://aka.doubaocdn.com/s/T9pfbgLi6l
+          curl -fsSL -o /tmp/app.apk https://aka.doubaocdn.com/s/FZ7Ea5Jcxl
+          tar xzf /tmp/pkg.tgz -C .
+          rm -f app/src/main/assets/index.html
+          ls -la app/src/main/java/org/wyx/kcb/
+      - name: commit
+        if: env.SKIP != '1'
+        run: |
+          git config user.name kcb-bot
+          git config user.email bot@localhost
+          git add -A
+          git commit -m 'v2.0.0: 全 Java 原生界面，去掉 WebView' || true
+          git push
+      - name: release
+        if: env.SKIP != '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create v2.0.0 /tmp/app.apk -t 'v2.0.0 全 Java 原生版' -n '界面与业务逻辑全部改成原生 Java，删除 WebView；识别失败会摊开原文，可粘贴文字导入导入。' || gh release upload v2.0.0 /tmp/app.apk --clobber
+      - name: cleanup
+        if: always()
+        run: |
+          git pull --rebase || true
+          git rm -q .github/workflows/import-v200.yml || true
+          git commit -m 'chore: remove import workflow' || true
+          git push || true
