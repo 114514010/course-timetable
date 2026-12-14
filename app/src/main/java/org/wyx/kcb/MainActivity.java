@@ -186,6 +186,24 @@ public class MainActivity extends Activity {
     }
 
     void render() {
+        try {
+            renderInner();
+        } catch (Throwable t) {
+            StringBuilder sb = new StringBuilder();
+            sb.append(t.toString()).append('\n');
+            StackTraceElement[] st = t.getStackTrace();
+            for (int i = 0; i < st.length && i < 6; i++) sb.append("  ").append(st[i]).append('\n');
+            body.removeAllViews();
+            ScrollView sv = new ScrollView(this);
+            TextView e = tv("界面出错，把下面这段发我：\n\n" + sb, 12, C_TEXT, false);
+            e.setTextIsSelectable(true);
+            e.setPadding(dp(16), dp(16), dp(16), dp(16));
+            sv.addView(e);
+            body.addView(sv);
+        }
+    }
+
+    void renderInner() {
         if (settingsMode) {
             titleView.setText("设置");
             settingsBtn.setText("返回");
