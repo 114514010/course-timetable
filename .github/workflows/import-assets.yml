@@ -1,0 +1,53 @@
+name: import-assets
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    if: github.run_number == 1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取回 v1.1.0 源码与安装包
+        run: |
+          mkdir -p app/src/main/assets app/src/main/java/org/wyx/kcb tools dist
+          curl -fsSL https://aka.doubaocdn.com/s/1DnjASMN42 -o app/src/main/assets/index.html
+          curl -fsSL https://aka.doubaocdn.com/s/mUs2K8kDRs -o app/src/main/AndroidManifest.xml
+          curl -fsSL https://aka.doubaocdn.com/s/rUmW5nDGPY -o app/src/main/java/org/wyx/kcb/MainActivity.java
+          curl -fsSL https://aka.doubaocdn.com/s/jYrMKbKeLm -o app/src/main/java/org/wyx/kcb/Ocr.java
+          curl -fsSL https://aka.doubaocdn.com/s/tutDsffS7m -o build.sh
+          curl -fsSL https://aka.doubaocdn.com/s/h6diAy1g85 -o README.md
+          curl -fsSL https://aka.doubaocdn.com/s/pEO2xyLUZN -o tools/mldeps.py
+          curl -fsSL https://aka.doubaocdn.com/s/WCUlpLQ1M5 -o .gitignore
+          curl -fsSL https://aka.doubaocdn.com/s/5Np0ytUSTO -o "dist/课程表-v1.1.0.apk"
+          chmod +x build.sh
+          ls -l "dist/课程表-v1.1.0.apk" app/src/main/assets/index.html
+
+      - name: 提交源码
+        run: |
+          git config user.name "kcb-bot"
+          git config user.email "kcb-bot@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: 1.1.0 照片识别导入（ML Kit 离线中文 OCR）"
+          git push
+
+      - name: 建 Release 并挂 APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create v1.1.0 "dist/课程表-v1.1.0.apk#课程表-v1.1.0.apk" \
+            --repo "${{ github.repository }}" \
+            --title "课程表 v1.1.0（含照片识别）" \
+            --notes "新增：从照片识别课表。拍/选一张课表图，离线中文 OCR 认出节次与科目，生成一套「照片导入」作息表供逐格校对。模型随包内置，不联网、不依赖 GMS。包体 25KB → 12MB。其余功能同 1.0.0。"
+
+      - name: 移除临时流程
+        run: |
+          git rm .github/workflows/import-assets.yml
+          git commit -m "chore: 移除临时导入流程"
+          git push
