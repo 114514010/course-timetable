@@ -1,0 +1,48 @@
+name: import-assets
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    if: github.run_number == 1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取回 index.html 与示例 .kcb
+        run: |
+          mkdir -p app/src/main/assets dist
+          curl -fsSL "https://aka.doubaocdn.com/s/2vlUyVVGfB" -o app/src/main/assets/index.html
+          curl -fsSL "https://aka.doubaocdn.com/s/MbNjd4cPOK" -o "dist/示例课表.kcb"
+          ls -l app/src/main/assets/index.html "dist/示例课表.kcb"
+          head -c 40 app/src/main/assets/index.html
+
+      - name: 提交源码
+        run: |
+          git config user.name "kcb-bot"
+          git config user.email "kcb-bot@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: 网页层 index.html 与示例课表"
+          git push
+
+      - name: 建 Release 并挂 APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -fsSL "https://aka.doubaocdn.com/s/aVj59wscRf" -o /tmp/课程表-v1.0.0.apk
+          ls -l /tmp/课程表-v1.0.0.apk
+          gh release create v1.0.0 "/tmp/课程表-v1.0.0.apk#课程表-v1.0.0.apk" \
+            --repo "${{ github.repository }}" \
+            --title "课程表 v1.0.0" \
+            --notes "首个版本：自定作息表、七天排课、单双周、晚自习、上课提醒、.kcb 导入导出。安装：下载 APK 后传到平板点击安装。"
+
+      - name: 移除临时流程
+        run: |
+          git rm .github/workflows/import-assets.yml
+          git commit -m "chore: 移除临时导入流程"
+          git push
