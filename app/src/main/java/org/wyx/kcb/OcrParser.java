@@ -152,6 +152,15 @@ public class OcrParser {
 
     /* ---------- 文字工具 ---------- */
 
+    /** 常见科目，用来把被 OCR 粘在一起的两格拆开 */
+    static final String[] SUBJECT_WORDS = {
+            "综合实践活动", "道德与法治", "体育与健康", "信息技术", "信息科技", "心理健康",
+            "通用技术", "生涯规划", "班团队活动", "综合实践", "劳动技术", "生物学",
+            "语文", "数学", "外语", "英语", "物理", "化学", "生物", "历史", "地理", "政治",
+            "道法", "体育", "音乐", "美术", "劳动", "心理", "校本", "班会", "自习", "阅读",
+            "写字", "科学", "社会", "实践", "健康", "书法", "编程", "日语", "俄语"
+    };
+
     static final Pattern DAY_PAT = Pattern.compile("(?:星期|周|礼拜)\\s*([一二三四五六日天])");
 
     static int dayIdxOfText(String t) {
@@ -198,6 +207,23 @@ public class OcrParser {
             return i >= 0 ? (i + 1) * 10 : 0;
         }
         return 0;
+    }
+
+    /** "综合实践活动体育与健康" → [综合实践活动, 体育与健康]；拆不开返回 null */
+    static String[] splitBySubject(String text) {
+        if (text == null || text.length() < 4) return null;
+        for (String a : SUBJECT_WORDS) {
+            if (!text.startsWith(a) || text.length() == a.length()) continue;
+            String rest = text.substring(a.length());
+            for (String b : SUBJECT_WORDS) {
+                if (rest.equals(b)) return new String[]{a, b};
+            }
+            String[] r2 = splitBySubject(rest);
+            if (r2 != null && a.length() + r2[0].length() + r2[1].length() == text.length()) {
+                return new String[]{a, r2[0] + r2[1]};
+            }
+        }
+        return null;
     }
 
     static String cleanCell(String raw) {
@@ -301,6 +327,7 @@ public class OcrParser {
         }
         if (headHits == null) return null;
 
+        // 表头可能斜着拍，按首尾两个表头的斜率把整图 y 拉平
         java.util.Collections.sort(headHits, new java.util.Comparator<Hit>() {
             public int compare(Hit a, Hit b) {
                 return Double.compare(a.cx, b.cx);
@@ -312,10 +339,33 @@ public class OcrParser {
             if (b.cx - a.cx > 20) slope = (b.cy - a.cy) / (b.cx - a.cx);
             if (Math.abs(slope) > 0.35) slope = 0;
         }
-        for (Line l : work) l.cy = l.cy - slope * l.cx;
-        sortByCyCx(work);
-
-        List<Row> rows = clusterRows(work, Math.max(8, rowH * 0.45));
+        if (slope != 0) {
+            for (Line l : work) l.cy = l.cy - slope * l.cx;
+            sortByCyCx(work);
+        }
+        // 先用粗聚类估一次列位置，把表格外的东西（班号、压在下面的另一张纸）剔掉
+        double estCol0 = Double.MAX_VALUE, estColLast = -1;
+        for (Row r : rough) {
+            List<Hit> h = dayHitsOf(r.items);
+            if (h != null && h.size() >= 3) {
+                for (Hit hh : h) {
+                    estCol0 = Math.min(estCol0, hh.cx);
+                    estColLast = Math.max(estColLast, hh.cx);
+                }
+                break;
+            }
+        }
+        if (estCol0 < Double.MAX_VALUE && estColLast > estCol0) {
+            double estGap = (estColLast - estCol0) / 2.0;
+            final double xMin = estCol0 - estGap * 1.05;
+            final double xMax = estColLast + estGap * 0.55;
+            List<Line> kept = new ArrayList<Line>();
+            for (Line l : work) {
+                if (l.cx >= xMin && l.cx <= xMax) kept.add(l);
+            }
+            if (kept.size() >= work.size() * 0.5) work = kept;
+        }
+        List<Row> rows = clusterRows(work, Math.max(10, rowH * 0.7));
 
         int headIdx = -1;
         List<Hit> cols = null;
@@ -345,80 +395,122 @@ public class OcrParser {
         double gap = colX.size() > 1 ? (colX.get(colX.size() - 1) - colX.get(0)) / (colX.size() - 1) : 120;
         double leftEdge = colX.get(0) - gap * 0.5;
 
+        // 行标签列（"一/二/三…"）的位置：标签可能被 OCR 漏掉几个，所以只用来定位列，不用来判断行
+        List<Double> labelCxList = new ArrayList<Double>();
+        for (int i = headIdx + 1; i < rows.size(); i++) {
+            double leftMost = Double.MAX_VALUE;
+            for (Line l : rows.get(i).items) leftMost = Math.min(leftMost, l.cx);
+            if (leftMost > colX.get(0) - gap * 1.2 && leftMost < leftEdge) labelCxList.add(leftMost);
+        }
+        double labelCx;
+        if (!labelCxList.isEmpty()) {
+            java.util.Collections.sort(labelCxList);
+            labelCx = labelCxList.get(labelCxList.size() / 2);
+        } else {
+            labelCx = colX.get(0) - gap * 0.6;
+        }
+        double outsideLimit = labelCx - gap * 0.45;
+        // 表内可能空一行（午休/大课间），行距放宽；表外那张纸靠标签列位置挡住
+        double gapLimit = Math.max(rowH * 3.2, 100);
+
         List<JSONObject> periods = new ArrayList<JSONObject>();
         Map<Integer, Map<Integer, String>> grid = new HashMap<Integer, Map<Integer, String>>();
         double lastCy = rows.get(headIdx).cy;
-        boolean started = false;
+        int periodNo = 0;
+        int outsideRun = 0;
+        int weakRun = 0;
 
         for (int i = headIdx + 1; i < rows.size(); i++) {
             Row r = rows.get(i);
-            List<Line> left = new ArrayList<Line>();
             List<Line> right = new ArrayList<Line>();
+            List<Line> left = new ArrayList<Line>();
+            double leftMost = Double.MAX_VALUE;
             for (Line l : r.items) {
+                leftMost = Math.min(leftMost, l.cx);
                 if (l.cx < leftEdge) left.add(l);
                 else right.add(l);
             }
-            StringBuilder leftSb = new StringBuilder();
-            for (Line l : left) {
-                if (leftSb.length() > 0) leftSb.append(' ');
-                leftSb.append(l.t);
+            if (right.isEmpty()) {
+                // 表格内部可能有一行空白，隔得太远才算结束
+                if (r.cy - lastCy > gapLimit) break;
+                continue;
             }
-            String leftText = leftSb.toString().trim();
-            String labelText = left.isEmpty() ? "" : left.get(0).t.replaceAll("\\s+", "");
+            // 左边跑出标签列太多：可能是表格外的杂字（班号、日期），连续的才算另一张纸
+            if (leftMost < outsideLimit) {
+                outsideRun++;
+                if (outsideRun >= 2) break;
+                continue;
+            }
+            outsideRun = 0;
+            if (periodNo > 0 && r.cy - lastCy > gapLimit) break;
+
+            // 没有行标签、右边又只有一两个格子的，多半是表格外的碎字（下面那张纸）
+            if (left.isEmpty() && right.size() < 3) {
+                weakRun++;
+                if (weakRun >= 4) break;
+                continue;
+            }
+            weakRun = 0;
+
+            String leftText = "";
+            for (Line l : left) {
+                if (!leftText.isEmpty()) leftText += " ";
+                leftText += l.t;
+            }
+            leftText = leftText.trim();
 
             Matcher tm = Pattern.compile("(\\d{1,2})\\s*[:：]\\s*(\\d{2})\\s*[-–—~～至]\\s*(\\d{1,2})\\s*[:：]\\s*(\\d{2})").matcher(leftText);
             boolean hasTime = tm.find();
-            boolean isLabel = isPeriodLabel(labelText) || hasTime;
+            periodNo++;
 
-            if (isLabel && !right.isEmpty()) {
-                String name;
-                int n = 0;
-                Matcher pm = Pattern.compile("^第?([一二三四五六七八九十]{1,2}|\\d{1,2})节?$").matcher(labelText);
-                if (pm.find()) n = cnNum(pm.group(1));
-                if (labelText.matches(".*(早读|晨读|早自习).*")) name = "早读";
-                else if (labelText.matches(".*晚自习.*")) name = labelText.length() > 5 ? labelText.substring(0, 5) : labelText;
-                else if (n > 0) name = "第" + n + "节";
-                else {
-                    String s = leftText.replaceAll("(\\d{1,2}\\s*[:：]\\s*\\d{2}\\s*[-–—~～至]\\s*\\d{1,2}\\s*[:：]\\s*\\d{2})", "")
-                            .replaceAll("[·•、,，.。:：\\-—_]+$", "").trim();
-                    if (s.length() > 6) s = s.substring(0, 6);
-                    name = s.isEmpty() ? ("第" + (periods.size() + 1) + "节") : s;
+            String name = null;
+            String label = left.isEmpty() ? "" : left.get(0).t.replaceAll("\\s+", "");
+            if (label.matches(".*(早读|晨读|早自习).*")) name = "早读";
+            else if (label.matches("^晚自习[一二三四1234]?$")) name = label;
+            else {
+                Matcher pm = Pattern.compile("^第?([一二三四五六七八九十]{1,2}|\\d{1,2})节?$").matcher(label);
+                if (pm.find()) {
+                    int n = cnNum(pm.group(1));
+                    name = n > 0 ? ("第" + n + "节") : ("第" + periodNo + "节");
                 }
-                JSONObject p = new JSONObject();
-                try {
-                    p.put("name", name);
-                    p.put("start", hasTime ? pad2(tm.group(1)) + ":" + tm.group(2) : "");
-                    p.put("end", hasTime ? pad2(tm.group(3)) + ":" + tm.group(4) : "");
-                } catch (Exception ignored) {
-                }
-                periods.add(p);
-                grid.put(periods.size() - 1, new HashMap<Integer, String>());
-                lastCy = r.cy;
-                started = true;
-            } else if (right.isEmpty()) {
-                continue;
-            } else {
-                if (!started) continue;
-                if (r.cy - lastCy > rowH * 3.0) break;
-                lastCy = r.cy;
             }
+            if (name == null) name = "第" + periodNo + "节";
 
-            if (!started) continue;
-            int pidx = periods.size() - 1;
-            Map<Integer, String> rowMap = grid.get(pidx);
+            JSONObject p = new JSONObject();
+            try {
+                p.put("name", name);
+                p.put("start", hasTime ? pad2(tm.group(1)) + ":" + tm.group(2) : "");
+                p.put("end", hasTime ? pad2(tm.group(3)) + ":" + tm.group(4) : "");
+            } catch (Exception ignored) {
+            }
+            periods.add(p);
+            Map<Integer, String> rowMap = new HashMap<Integer, String>();
+            grid.put(periods.size() - 1, rowMap);
+            lastCy = r.cy;
+
             for (Line it : right) {
                 List<String> parts = new ArrayList<String>();
-                parts.add(cleanCell(it.t));
-                if (it.w > gap * 1.5) {
+                String whole = cleanCell(it.t);
+                if (whole.isEmpty()) continue;
+                if (it.w > gap * 1.45) {
                     String[] seg = it.t.replaceAll("\\s+", " ").trim().split("[\\s|｜/、,，]+");
                     List<String> tmp = new ArrayList<String>();
-                    for (String s : seg) {
-                        String c = cleanCell(s);
+                    for (String sx : seg) {
+                        String c = cleanCell(sx);
                         if (!c.isEmpty()) tmp.add(c);
                     }
                     if (tmp.size() >= 2 && tmp.size() <= colX.size()) parts = tmp;
                 }
-                if (parts.isEmpty() || parts.get(0).isEmpty()) continue;
+                if (parts.size() <= 1) {
+                    String[] sp = splitBySubject(whole);
+                    if (sp != null) {
+                        parts.clear();
+                        parts.add(sp[0]);
+                        parts.add(sp[1]);
+                    }
+                }
+                if (parts.isEmpty()) parts.add(whole);
+
                 double anchor = parts.size() > 1 ? (it.x + (it.w / parts.size()) / 2) : it.cx;
                 int bi = -1;
                 double bd = 1e9;
@@ -437,7 +529,7 @@ public class OcrParser {
                     if (t.isEmpty()) continue;
                     int day = colDay.get(j);
                     String prev = rowMap.get(day);
-                    rowMap.put(day, prev == null ? t : prev + " " + t);
+                    rowMap.put(day, prev == null ? t : prev + t);
                 }
             }
         }
