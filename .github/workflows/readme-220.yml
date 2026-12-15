@@ -1,0 +1,41 @@
+name: readme-220
+on:
+  push:
+    paths:
+      - '.github/workflows/readme-220.yml'
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: patch
+        run: |
+          python3 - <<'PY'
+import io,re
+p='README.md'
+s=io.open(p,encoding='utf-8').read()
+if '2.2.0' in s:
+    raise SystemExit(0)
+block='''- **2.2.0**：数据格式升到 v2。每一节课都能单独填起止时间、开关提醒、设提前分钟数、写备注；支持任意 N 周循环（单双周只是 N=2），每周一份课表各自编辑；另加“临时更改”，只改某个具体日期的某节课，不污染循环模板，可单独撤销；到点按这节自己的时间发通知。旧格式（v1）文件仍可直接导入，自动迁移。\n- **2.1.1**：拍照识别还原改为“按行编号、不依赖行标签”，OCR 漏掉“一/二/六”这种单字标签也能排对；剔掉表格外的杂字。\n- **2.1.0**：同一张照片跑三轮（原图 / 裁剪放大 / 整图放大）取最好结果。\n'''
+m=re.search(r'(?m)^## 版本\n',s)
+if m:
+    i=s.index('\n',m.start())+1
+    s=s[:i]+'\n'+block+s[i:]
+else:
+    s=s+'\n\n## 版本\n\n'+block
+s=s.replace('`课程表-v2.0.0.apk`','Release 里的最新 APK')
+io.open(p,'w',encoding='utf-8').write(s)
+PY
+          git config user.name kcb-bot
+          git config user.email bot@localhost
+          git add README.md
+          git commit -m 'docs: README 补 2.1.x / 2.2.0' || echo nothing
+          git push origin HEAD:main
+      - name: cleanup
+        if: always()
+        run: |
+          git rm -q .github/workflows/readme-220.yml || true
+          git commit -m 'chore: remove readme workflow' || true
+          git push origin HEAD:main || true
