@@ -1,5 +1,7 @@
 build/
+dist/
 keystore/
 *.jks
 *.apk
 *.idsig
+*.kcb
