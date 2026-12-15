@@ -1037,7 +1037,7 @@ public class MainActivity extends Activity {
 
     void runOcr(final Uri uri) {
         final ProgressDialog pd = new ProgressDialog(this);
-        pd.setMessage("正在识别…");
+        pd.setMessage("正在识别，会跑两三次比对，等一下…");
         pd.setCancelable(false);
         pd.show();
         new Thread(() -> {

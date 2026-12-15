@@ -8,6 +8,11 @@ AJ="$SDK/platforms/android-34/android.jar"
 OUT="$ROOT/build"
 WORK="$OUT/out"
 
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/javac" ]; then
+  for c in /usr/lib/jvm/java-17-openjdk-amd64 /home/user/build/jdk /usr/lib/jvm/java-1.17.0-openjdk-amd64 /usr/lib/jvm/java-11-openjdk-amd64; do
+    if [ -x "$c/bin/javac" ]; then JAVA_HOME="$c"; break; fi
+  done
+fi
 export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}"
 export PATH="$JAVA_HOME/bin:$PATH"
 
