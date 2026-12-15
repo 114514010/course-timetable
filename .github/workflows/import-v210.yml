@@ -1,0 +1,35 @@
+name: import-v210
+on:
+  push:
+    paths:
+      - '.github/workflows/import-v210.yml'
+jobs:
+  rel:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch and patch
+        run: |
+          if grep -q '2\.1\.0' app/src/main/AndroidManifest.xml; then echo "SKIP=1" >> $GITHUB_ENV; exit 0; fi
+          curl -fsSL -o /tmp/pkg.tgz https://aka.doubaocdn.com/s/rZcKVSAK0r
+          curl -fsSL -o /tmp/app.apk https://aka.doubaocdn.com/s/npOhGEYUcq
+          tar xzf /tmp/pkg.tgz -C .
+          git config user.name kcb-bot
+          git config user.email bot@localhost
+          git add -A
+          git commit -m 'v2.1.0: OCR 多轮比对（表格区域裁剪放大再识别），提升小字识别率' || true
+          git push
+      - name: release
+        if: env.SKIP != '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create v2.1.0 /tmp/app.apk -t 'v2.1.0 识别再加强' -n '同一张图跑三轮（原图 / 表格区域裁剪放大 / 整图放大），取认出格子最多的一次。' || gh release upload v2.1.0 /tmp/app.apk --clobber
+      - name: cleanup
+        if: always()
+        run: |
+          git pull --rebase || true
+          git rm -q .github/workflows/import-v210.yml || true
+          git commit -m 'chore: cleanup' || true
+          git push || true
