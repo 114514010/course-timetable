@@ -1,12 +1,22 @@
 # 课程表 APK 下载
 
-安装包约 12 MB，属于二进制文件，仓库内不放本体，点下表「下载」直接取包。
+## 最新版（推荐）
 
-全部版本使用同一签名（SHA-1 `cf65ed741bbc3a5aff9683eaf3fe78420350fcfb`），可直接覆盖安装，不必先卸载。
+**v2.2.0** → [GitHub Release 下载](https://github.com/114514010/course-timetable/releases/download/v2.2.0/kcb-2.2.0.apk)
 
-| 版本 | 大小 | 下载 | SHA-256 |
+Release 页面：https://github.com/114514010/course-timetable/releases/tag/v2.2.0
+
+- 大小 12.02 MB（12,603,673 字节）
+- SHA-256 `8ff58fc508193650765c16db6e3e776af13d2121c4915dc04e40ed1155dc77c6`
+- 与旧版同一签名（SHA-1 `cf65ed741bbc3a5aff9683eaf3fe78420350fcfb`），可直接覆盖安装，不必先卸载
+- 最低 Android 6.0（API 23），无网络权限
+
+## 历史版本
+
+GitHub Release 里只保留最新版的安装包；历史版本从下面的备用直链取（第三方 CDN，可能失效）。
+
+| 版本 | 大小 | 备用直链 | SHA-256 |
 |---|---|---|---|
-| **v2.2.0（最新）** | 12.02 MB | [下载](https://aka.doubaocdn.com/s/UFeStuDNcQ) | `8ff58fc508193650765c16db6e3e776af13d2121c4915dc04e40ed1155dc77c6` |
 | v2.1.1 | 12.01 MB | [下载](https://aka.doubaocdn.com/s/oj2ZOOSaYY) | `18f58e373e4ec01fb68f7a143ec0b19b15c23b62e3fd09c6d120882eb1b53d4c` |
 | v2.1.0 | 12.01 MB | [下载](https://aka.doubaocdn.com/s/bwazIuDbVl) | `e94cbca820c073df32a3f6ab06ee3be1f137b221c8344ddd4a87628a3a9fa124` |
 | v2.0.0 | 12.01 MB | [下载](https://aka.doubaocdn.com/s/w7xHlydRSU) | `4b63568e64cb02e486cc9eaf0b438a1f42c25e22b1778bbf46493637c5cacc75` |
@@ -17,13 +27,11 @@
 
 ## 版本差异
 
-- **v2.2.0**：第二节数据结构大改。每节课独立时间、逐节提醒、逐节备注，支持任意 N 周循环（单双周 = N2），支持按具体日期设临时更改。KCB 文件格式升到 v2，旧 v1 文件仍能读入并自动迁移。
+- **v2.2.0**：数据结构大改。每节课独立时间、逐节提醒、逐节备注；支持任意 N 周循环（单双周 = N2）；支持按具体日期设临时更改。KCB 升到 v2，旧 v1 文件可读入并自动迁移。
 - **v2.1.x**：删除 WebView，界面全部原生 View 搭建；内置 ML Kit 离线中文识别模型，可拍照/选图导入课表。
 - **v2.0.0**：同上，识别解析器初版。
-- **v1.x**：早期 WebView 外壳版本，已被 v2.x 全面取代，仅作留档。
+- **v1.x**：早期 WebView 外壳版本，已被 v2.x 取代，仅作留档。
 
-## 说明
+## 校验
 
-- 下载链接为第三方 CDN 直链，可能随时间失效；失效时请在本仓库提 Issue，或按 `build.sh` 自行编译。
-- 自行校验：下载后对文件跑 `sha256sum`，与上表比对一致即为完整包。
-- 最低系统要求：Android 6.0（API 23）。
+下载后运行 `sha256sum 文件名`，与上表比对一致即为完整包。
