@@ -1,9 +1,16 @@
 package org.wyx.kcb;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** .kcb 文件：首行标识 + 键值头 + --- + JSON 正文，正文带 8 位校验摘要。 */
+/**
+ * .kcb 文件：首行标识 + 键值头 + --- + JSON 正文，正文带 8 位校验摘要。
+ * 头部 version=2；正文是 Schedule v2（单张课表 + 循环周 + 临时更改）。
+ * 读的时候兼容 version=1 的老文件，自动迁移。
+ */
 public class Kcb {
+
+    public static final int FILE_VERSION = 2;
 
     public static class Result {
         public boolean ok;
@@ -13,29 +20,22 @@ public class Kcb {
 
     public static String build(JSONObject state) {
         try {
-            JSONObject payload = new JSONObject();
+            JSONObject payload = new JSONObject(state == null ? "{}" : state.toString());
             payload.put("app", "kcb-timetable");
-            payload.put("version", state.optInt("version", 1));
-            payload.put("profiles", state.optJSONArray("profiles"));
-            payload.put("activeProfile", state.optString("activeProfile"));
-            payload.put("subjects", state.optJSONArray("subjects"));
-            payload.put("lessons", state.optJSONObject("lessons"));
-            payload.put("weekMode", state.optString("weekMode", "auto"));
-            payload.put("termStart", state.optString("termStart"));
-            payload.put("remind", state.optJSONObject("remind"));
+            payload.put("version", FILE_VERSION);
             String body = payload.toString();
             String created = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", java.util.Locale.US)
                     .format(new java.util.Date());
             StringBuilder sb = new StringBuilder();
             sb.append("KCB\n");
-            sb.append("version=1\n");
+            sb.append("version=").append(FILE_VERSION).append('\n');
             sb.append("created=").append(created).append('\n');
             sb.append("checksum=").append(hash8(body)).append('\n');
             sb.append("---\n");
             sb.append(body).append('\n');
             return sb.toString();
         } catch (Exception e) {
-            return "KCB\nversion=1\n---\n{}";
+            return "KCB\nversion=2\n---\n{}";
         }
     }
 
@@ -47,9 +47,14 @@ public class Kcb {
                 return r;
             }
             if (text.length() > 0 && text.charAt(0) == '\uFEFF') text = text.substring(1);
-            int idx = text.indexOf("---");
-            if (!text.startsWith("KCB") || idx < 0) {
+            if (!text.startsWith("KCB")) {
                 r.msg = "不是 .kcb 文件";
+                return r;
+            }
+            int idx = text.indexOf("---\n");
+            if (idx < 0) idx = text.indexOf("---");
+            if (idx < 0) {
+                r.msg = "文件头不完整";
                 return r;
             }
             String head = text.substring(0, idx);
@@ -63,7 +68,7 @@ public class Kcb {
                 if ("version".equals(k)) version = v;
                 if ("checksum".equals(k)) checksum = v;
             }
-            if (version != null && !version.isEmpty() && Integer.parseInt(version) > 1) {
+            if (version != null && !version.isEmpty() && Integer.parseInt(version) > FILE_VERSION) {
                 r.msg = "文件版本过高，请升级 App";
                 return r;
             }
@@ -71,9 +76,11 @@ public class Kcb {
                 r.msg = "文件不完整或已被修改";
                 return r;
             }
-            JSONObject data = new JSONObject(payload);
-            if (data.optJSONArray("profiles") == null || data.optJSONArray("profiles").length() == 0) {
-                r.msg = "文件里没有作息表";
+            JSONObject raw = new JSONObject(payload);
+            JSONObject data = Schedule.migrate(raw);
+            JSONArray periods = data.optJSONArray("periods");
+            if (periods == null || periods.length() == 0) {
+                r.msg = "文件里没有节次";
                 return r;
             }
             r.ok = true;

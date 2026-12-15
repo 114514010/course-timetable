@@ -12,10 +12,14 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.UUID;
 
-/** 全部数据：作息表、科目、课程、周次、提醒设置。存在 SharedPreferences 里，只有一个 JSON。 */
+/**
+ * 数据层：单张课表 + 循环周 + 临时更改，全部存在一个 JSON 里（SharedPreferences）。
+ * 结构见 Schedule。
+ */
 public class Store {
 
-    public static final String KEY = "kcb-data-v1";
+    public static final String KEY = "kcb-data-v2";
+    public static final String LEGACY_KEY = "kcb-data-v1";
     public static final String[] DAY_NAMES = {"周一", "周二", "周三", "周四", "周五", "周六", "周日"};
     public static final String[] PALETTE = {
             "#4A7CF7", "#E0674F", "#2FA672", "#B36BE0", "#D9A21B", "#3FA9C9",
@@ -42,23 +46,25 @@ public class Store {
     };
 
     public JSONObject state;
+    public Schedule sch;
+    /** 正在编辑第几周：0 = 跟随实际周 */
+    public int selWeek = 0;
 
     public static Store load(Context c) {
         Store s = new Store();
         SharedPreferences sp = c.getSharedPreferences("kcb", Context.MODE_PRIVATE);
+        JSONObject data = null;
         String raw = sp.getString(KEY, null);
+        if (raw == null) raw = sp.getString(LEGACY_KEY, null);
         if (raw != null) {
             try {
-                JSONObject o = new JSONObject(raw);
-                if (o.optJSONArray("profiles") != null && o.optJSONArray("profiles").length() > 0) {
-                    s.state = migrate(o);
-                    return s;
-                }
+                data = new JSONObject(raw);
             } catch (Exception ignored) {
             }
         }
-        s.state = defaultState();
-        s.save(c);
+        s.state = data == null ? defaultState() : Schedule.migrate(data);
+        s.sch = new Schedule(s.state);
+        if (data == null) s.save(c);
         return s;
     }
 
@@ -78,165 +84,22 @@ public class Store {
         return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(d);
     }
 
-    public static JSONObject defaultState() {
+    /** "HH:mm" → 一天中的分钟数，解析失败返回 0 */
+    public static int toMin(String hm) {
         try {
-            String pid = uid();
-            JSONObject p = new JSONObject();
-            p.put("id", pid);
-            p.put("name", "上学日");
-            JSONArray periods = new JSONArray();
-            for (String[] r : REF_PERIODS) {
-                JSONObject o = new JSONObject();
-                o.put("id", uid());
-                o.put("name", r[0]);
-                o.put("start", r[1]);
-                o.put("end", r[2]);
-                o.put("kind", r[3]);
-                o.put("remind", true);
-                periods.put(o);
-            }
-            p.put("periods", periods);
-
-            JSONArray profiles = new JSONArray();
-            profiles.put(p);
-
-            JSONArray subjects = new JSONArray();
-            for (int i = 0; i < DEFAULT_SUBJECTS.length; i++) {
-                JSONObject s = new JSONObject();
-                s.put("id", uid());
-                s.put("name", DEFAULT_SUBJECTS[i]);
-                s.put("color", PALETTE[i % PALETTE.length]);
-                subjects.put(s);
-            }
-
-            JSONObject lessonsOfProfile = new JSONObject();
-            lessonsOfProfile.put("w1", new JSONObject());
-            lessonsOfProfile.put("w2", new JSONObject());
-            JSONObject lessons = new JSONObject();
-            lessons.put(pid, lessonsOfProfile);
-
-            JSONObject st = new JSONObject();
-            st.put("version", 1);
-            st.put("profiles", profiles);
-            st.put("activeProfile", pid);
-            st.put("subjects", subjects);
-            st.put("lessons", lessons);
-            st.put("weekMode", "auto");
-            st.put("termStart", isoDate(new Date()));
-            JSONObject remind = new JSONObject();
-            remind.put("enabled", true);
-            remind.put("lead", 5);
-            st.put("remind", remind);
-            return st;
+            String[] a = hm.trim().split(":");
+            if (a.length < 2) return 0;
+            int h = Integer.parseInt(a[0].trim());
+            int m = Integer.parseInt(a[1].trim());
+            return Math.max(0, Math.min(24 * 60, h * 60 + m));
         } catch (Exception e) {
-            return new JSONObject();
+            return 0;
         }
     }
 
-    public static JSONObject migrate(JSONObject s) {
-        try {
-            if (s.optJSONObject("lessons") == null) s.put("lessons", new JSONObject());
-            if (s.optJSONArray("subjects") == null) s.put("subjects", new JSONArray());
-            JSONArray ps = s.optJSONArray("profiles");
-            JSONObject lessons = s.getJSONObject("lessons");
-            for (int i = 0; ps != null && i < ps.length(); i++) {
-                JSONObject p = ps.optJSONObject(i);
-                if (p == null) continue;
-                String id = p.optString("id");
-                JSONObject l = lessons.optJSONObject(id);
-                if (l == null) {
-                    l = new JSONObject();
-                    l.put("w1", new JSONObject());
-                    l.put("w2", new JSONObject());
-                    lessons.put(id, l);
-                }
-                if (l.optJSONObject("w1") == null) l.put("w1", new JSONObject());
-                if (l.optJSONObject("w2") == null) l.put("w2", new JSONObject());
-            }
-            if (s.optString("weekMode").isEmpty()) s.put("weekMode", "auto");
-            if (s.optJSONObject("remind") == null) {
-                JSONObject r = new JSONObject();
-                r.put("enabled", true);
-                r.put("lead", 5);
-                s.put("remind", r);
-            }
-        } catch (Exception ignored) {
-        }
-        return s;
-    }
-
-    /* ---------- 读取 ---------- */
-
-    public JSONArray profiles() {
-        JSONArray a = state.optJSONArray("profiles");
-        return a == null ? new JSONArray() : a;
-    }
-
-    public JSONObject activeProfile() {
-        JSONArray ps = profiles();
-        String id = state.optString("activeProfile");
-        for (int i = 0; i < ps.length(); i++) {
-            JSONObject p = ps.optJSONObject(i);
-            if (p != null && id.equals(p.optString("id"))) return p;
-        }
-        return ps.optJSONObject(0);
-    }
-
-    public JSONArray periods() {
-        JSONObject p = activeProfile();
-        JSONArray a = p == null ? null : p.optJSONArray("periods");
-        return a == null ? new JSONArray() : a;
-    }
-
-    public JSONArray subjects() {
-        JSONArray a = state.optJSONArray("subjects");
-        return a == null ? new JSONArray() : a;
-    }
-
-    public JSONObject subjectById(String id) {
-        JSONArray a = subjects();
-        for (int i = 0; i < a.length(); i++) {
-            JSONObject s = a.optJSONObject(i);
-            if (s != null && s.optString("id").equals(id)) return s;
-        }
-        return null;
-    }
-
-    public JSONObject subjectByName(String name) {
-        JSONArray a = subjects();
-        for (int i = 0; i < a.length(); i++) {
-            JSONObject s = a.optJSONObject(i);
-            if (s != null && s.optString("name").equals(name)) return s;
-        }
-        return null;
-    }
-
-    /** 1=单周 2=双周 */
-    public int currentParity() {
-        String mode = state.optString("weekMode", "auto");
-        if ("1".equals(mode)) return 1;
-        if ("2".equals(mode)) return 2;
-        return parityOf(new Date());
-    }
-
-    public int parityOf(Date date) {
-        String ts = state.optString("termStart", "");
-        try {
-            if (!ts.isEmpty()) {
-                SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
-                Date start = f.parse(ts);
-                if (start != null) {
-                    long days = (startOfDay(date) - startOfDay(start)) / 86400000L;
-                    long weeks = days / 7;
-                    if (days < 0 && days % 7 != 0) weeks -= 1;
-                    return (((weeks % 2) + 2) % 2 == 0) ? 1 : 2;
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        Calendar c = Calendar.getInstance();
-        c.setTime(date);
-        return (c.get(Calendar.WEEK_OF_YEAR) % 2 == 0) ? 2 : 1;
+    public static String fromMin(int min) {
+        int m = Math.max(0, Math.min(24 * 60, min));
+        return String.format(Locale.US, "%02d:%02d", m / 60, m % 60);
     }
 
     public static long startOfDay(Date d) {
@@ -249,66 +112,135 @@ public class Store {
         return c.getTimeInMillis();
     }
 
-    /** 当前作息表 + 周次下的课程表：day -> periodId -> subjectId */
-    public JSONObject lessonsOf(String profileId, int parity) {
-        JSONObject lessons = state.optJSONObject("lessons");
-        JSONObject l = lessons == null ? null : lessons.optJSONObject(profileId);
-        if (l == null) {
-            l = new JSONObject();
-            try {
-                l.put("w1", new JSONObject());
-                l.put("w2", new JSONObject());
-            } catch (Exception ignored) {
-            }
-            if (lessons != null) {
-                try {
-                    lessons.put(profileId, l);
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        JSONObject w = l.optJSONObject(parity == 2 ? "w2" : "w1");
-        if (w == null) {
-            w = new JSONObject();
-            try {
-                l.put(parity == 2 ? "w2" : "w1", w);
-            } catch (Exception ignored) {
-            }
-        }
-        return w;
-    }
-
-    public String cell(int day, String periodId) {
-        JSONObject p = activeProfile();
-        if (p == null) return "";
-        JSONObject w = lessonsOf(p.optString("id"), currentParity());
-        JSONObject row = w.optJSONObject(String.valueOf(day));
-        return row == null ? "" : row.optString(periodId, "");
-    }
-
-    public void setCell(int day, String periodId, String subjectId, Context c) {
-        JSONObject p = activeProfile();
-        if (p == null) return;
-        JSONObject w = lessonsOf(p.optString("id"), currentParity());
+    public static JSONObject defaultState() {
+        JSONObject st = Schedule.blank("我的课表", Schedule.todayISO());
         try {
-            JSONObject row = w.optJSONObject(String.valueOf(day));
-            if (row == null) {
-                row = new JSONObject();
-                w.put(String.valueOf(day), row);
+            JSONArray periods = new JSONArray();
+            for (String[] r : REF_PERIODS) {
+                JSONObject o = new JSONObject();
+                o.put("id", uid());
+                o.put("name", r[0]);
+                o.put("start", r[1]);
+                o.put("end", r[2]);
+                o.put("kind", r[3]);
+                periods.put(o);
             }
-            if (subjectId == null || subjectId.isEmpty()) row.remove(periodId);
-            else row.put(periodId, subjectId);
+            st.put("periods", periods);
+            JSONArray subjects = new JSONArray();
+            for (int i = 0; i < DEFAULT_SUBJECTS.length; i++) {
+                JSONObject s = new JSONObject();
+                s.put("id", uid());
+                s.put("name", DEFAULT_SUBJECTS[i]);
+                s.put("color", PALETTE[i % PALETTE.length]);
+                subjects.put(s);
+            }
+            st.put("subjects", subjects);
         } catch (Exception ignored) {
         }
-        save(c);
+        return st;
     }
 
-    public static int toMin(String t) {
+    /** 目标周：selWeek>0 用它，否则用今天所在循环周。 */
+    public int targetWeek() {
+        if (selWeek > 0) return selWeek;
+        return sch.cycleWeekFor(Schedule.todayISO());
+    }
+
+    /* ---------- 兼容旧界面的读取接口 ---------- */
+
+    public JSONObject activeProfile() {
         try {
-            String[] p = t.split(":");
-            return Integer.parseInt(p[0]) * 60 + (p.length > 1 ? Integer.parseInt(p[1]) : 0);
+            JSONObject p = new JSONObject();
+            p.put("id", "main");
+            p.put("name", state.optString("title", "我的课表"));
+            p.put("periods", periods());
+            return p;
         } catch (Exception e) {
-            return 0;
+            return null;
         }
+    }
+
+    public JSONArray profiles() {
+        JSONArray a = new JSONArray();
+        JSONObject p = activeProfile();
+        if (p != null) a.put(p);
+        return a;
+    }
+
+    public JSONArray periods() {
+        return sch.periods();
+    }
+
+    public JSONArray subjects() {
+        return sch.subjects();
+    }
+
+    public JSONObject subjectById(String id) {
+        return sch.subject(id);
+    }
+
+    public JSONObject subjectByName(String name) {
+        JSONArray a = subjects();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject s = a.optJSONObject(i);
+            if (s != null && s.optString("name").equals(name)) return s;
+        }
+        return null;
+    }
+
+    /** 目标周某格子的科目 id（模板，不含临时更改）。 */
+    public String cell(int day, String pid) {
+        JSONObject c = sch.cellAt(targetWeek(), day, pid);
+        return c == null ? "" : c.optString("s", "");
+    }
+
+    /** 目标周某格子的完整细胞（可能为 null）。 */
+    public JSONObject cellObj(int day, String pid) {
+        return sch.cellAt(targetWeek(), day, pid);
+    }
+
+    public void setCell(int day, String pid, String sid, Context c) {
+        JSONObject p = sch.period(pid);
+        String st = p == null ? "" : p.optString("start", "");
+        String en = p == null ? "" : p.optString("end", "");
+        int lead = state.optJSONObject("remind") == null ? 5 : state.optJSONObject("remind").optInt("lead", 5);
+        JSONObject old = cellObj(day, pid);
+        if (old != null) {
+            st = old.optString("start", st);
+            en = old.optString("end", en);
+            lead = old.optInt("lead", lead);
+        }
+        if (sid == null || sid.isEmpty()) sch.clearCell(targetWeek(), day, pid);
+        else sch.setCell(targetWeek(), day, pid, sid, st, en, true, lead,
+                old == null ? "" : old.optString("note", ""));
+    }
+
+    /** 1=循环第1周 2=循环第2周（旧版“单双周”语义） */
+    public int currentParity() {
+        return sch.cycleWeekFor(Schedule.todayISO()) == 2 ? 2 : 1;
+    }
+
+    public int parityOf(Date d) {
+        return sch.cycleWeekFor(isoDate(d)) == 2 ? 2 : 1;
+    }
+
+    /* ---------- 临时更改 ---------- */
+
+    public JSONObject overrideAt(String iso, String pid) {
+        return sch.overrideAt(iso, pid);
+    }
+
+    public void putOverride(String iso, String pid, String sid, String start, String end,
+                            boolean on, int lead, String note) {
+        sch.putOverride(iso, pid, sid, start, end, on, lead, note);
+    }
+
+    public void removeOverride(String iso, String pid) {
+        sch.removeOverride(iso, pid);
+    }
+
+    /** 某天实际怎么上（含临时更改）。 */
+    public JSONArray resolve(String iso) {
+        return sch.resolve(iso);
     }
 }
