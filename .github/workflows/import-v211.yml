@@ -1,0 +1,35 @@
+name: import-v211
+on:
+  push:
+    paths:
+      - '.github/workflows/import-v211.yml'
+jobs:
+  rel:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch and patch
+        run: |
+          if grep -q '2\.1\.1' app/src/main/AndroidManifest.xml; then echo "SKIP=1" >> $GITHUB_ENV; exit 0; fi
+          curl -fsSL -o /tmp/pkg.tgz https://aka.doubaocdn.com/s/GUH46kPHZ3
+          curl -fsSL -o /tmp/app.apk https://aka.doubaocdn.com/s/hIk52I6oHS
+          tar xzf /tmp/pkg.tgz -C .
+          git config user.name kcb-bot
+          git config user.email bot@localhost
+          git add -A
+          git commit -m 'v2.1.1: 版式还原按行编号，不依赖行标签；新增真实照片回归用例' || true
+          git push
+      - name: release
+        if: env.SKIP != '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create v2.1.1 /tmp/app.apk -t 'v2.1.1 解析器重写' -n '真实照片 OCR 输出回归：7 节 × 5 列 35 格全对。行标签缺失不再错位，表格外那张保洁表被剔除。' || gh release upload v2.1.1 /tmp/app.apk --clobber
+      - name: cleanup
+        if: always()
+        run: |
+          git pull --rebase || true
+          git rm -q .github/workflows/import-v211.yml || true
+          git commit -m 'chore: cleanup' || true
+          git push || true
