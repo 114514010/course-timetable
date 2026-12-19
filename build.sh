@@ -9,7 +9,7 @@ OUT="$ROOT/build"
 WORK="$OUT/out"
 
 if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/javac" ]; then
-  for c in /usr/lib/jvm/java-17-openjdk-amd64 /home/user/build/jdk /usr/lib/jvm/java-1.17.0-openjdk-amd64 /usr/lib/jvm/java-11-openjdk-amd64; do
+  for c in /usr/lib/jvm/java-17-openjdk-amd64 /usr/lib/jvm/java-1.17.0-openjdk-amd64 /usr/lib/jvm/java-11-openjdk-amd64; do
     if [ -x "$c/bin/javac" ]; then JAVA_HOME="$c"; break; fi
   done
 fi
@@ -72,15 +72,22 @@ fi
 echo "[7/7] 对齐与签名"
 "$BT/zipalign" -f -p 4 unsigned.apk aligned.apk
 
-KS="$ROOT/keystore/kcb-release.jks"
+KS="${KS:-$ROOT/keystore/kcb-release.jks}"
+KS_ALIAS="${KS_ALIAS:-kcb}"
+# 签名口令从环境变量读取，不入库：
+#   export KS_PASS='...'   （必要时再 export KEY_PASS='...'，默认与 KS_PASS 相同）
+: "${KS_PASS:?签名口令未设置：请先 export KS_PASS=<keystore 口令>}"
+KEY_PASS="${KEY_PASS:-$KS_PASS}"
+export KS_PASS KEY_PASS
+
 if [ ! -f "$KS" ]; then
-  mkdir -p "$ROOT/keystore"
-  keytool -genkeypair -v -keystore "$KS" -alias kcb -keyalg RSA -keysize 2048 \
-    -validity 10950 -storepass kcb123456 -keypass kcb123456 \
-    -dname "CN=KCB Timetable, O=wyx, C=CN" >/dev/null 2>&1
+  mkdir -p "$(dirname "$KS")"
+  keytool -genkeypair -v -keystore "$KS" -alias "$KS_ALIAS" -keyalg RSA -keysize 2048 \
+    -validity 10950 -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+    -dname "CN=KCB Timetable, C=CN" >/dev/null 2>&1
 fi
-"$BT/apksigner" sign --ks "$KS" --ks-key-alias kcb \
-  --ks-pass pass:kcb123456 --key-pass pass:kcb123456 \
+"$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KS_ALIAS" \
+  --ks-pass "env:KS_PASS" --key-pass "env:KEY_PASS" \
   --out "$OUT/课程表.apk" aligned.apk
 
 "$BT/apksigner" verify --print-certs "$OUT/课程表.apk" | head -3

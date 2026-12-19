@@ -76,6 +76,8 @@ checksum=6006b28c
 
 ```bash
 export SDK_ROOT=/path/to/android-sdk
+export KS_PASS='你的签名口令'      # 必填，脚本不内置任何口令
+# export KEY_PASS='...'           # 可选，默认与 KS_PASS 相同
 ./build.sh
 # 首次会自动拉 ML Kit 依赖（约 30 MB AAR，缓存在 third_party/，不入库）
 # 产物：build/课程表.apk
