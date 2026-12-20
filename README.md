@@ -21,8 +21,8 @@
 
 ## 安装
 
-1. 下载最新安装包：**[Releases → v2.2.0](https://github.com/114514010/course-timetable/releases/tag/v2.2.0)** 页内附件 `kcb-2.2.0.apk`（12.02 MB，内置 OCR 模型）。
-   直链：`https://github.com/114514010/course-timetable/releases/download/v2.2.0/kcb-2.2.0.apk`
+1. 下载最新安装包：**[Releases → v2.3.1](https://github.com/114514010/course-timetable/releases/tag/v2.3.1)** 页内附件 `kcb-2.3.1.apk`（14.5 MB，内置 OCR 模型，arm64 + armeabi-v7a 双 ABI）。
+   直链：`https://github.com/114514010/course-timetable/releases/download/v2.3.1/kcb-2.3.1.apk`
    历史版本的下载方式见 [`apk/README.md`](apk/README.md)。
 2. 传到平板后点击安装，系统提示“未知来源”时允许；HyperOS 的安全检测提示选择继续安装即可。
 3. 首次打开会带一套参考作息（早读 + 第 1–7 节 + 晚自习 1–3），在「设置」里改成自己的。
@@ -107,7 +107,7 @@ build.sh                              一条命令出包
 ## 说明
 
 - 仓库只放源码；APK 作为 **Releases 附件**分发，`.kcb` 课表文件不入库（见 `.gitignore`）。最新版走 Releases，历史版本见 [`apk/README.md`](apk/README.md)。
-- 安装包与旧版同一签名（SHA-1 `cf65ed741bbc3a5aff9683eaf3fe78420350fcfb`），可覆盖安装；v2.2.0 的 SHA-256 为 `8ff58fc508193650765c16db6e3e776af13d2121c4915dc04e40ed1155dc77c6`。
+- 安装包与旧版同一签名（SHA-1 `cf65ed741bbc3a5aff9683eaf3fe78420350fcfb`），可覆盖安装；v2.3.1 的 SHA-256 为 `cc4cbbcce1b97679a0c62639a0b777d91df46c5468f20922dc3f64fc8350b70f`。
 - 识别是“先给草稿、你再校对”：照片歪了、字太密、有合并单元格都会认错。
 - 通知为本地闹钟（`AlarmManager`），部分系统需单独授予“精确闹钟”权限，未授权时可能差几分钟。
 - 卸载 App 会清空本地数据，卸载前请先导出 `.kcb`。
