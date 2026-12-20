@@ -55,7 +55,9 @@ public class ImportActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         store = Store.load(this);
-        CellOcr.init(this);
+        // 模型加载放到后台：主线程同步跑 Interpreter 初始化会拖慢首屏，
+        // 降级到 ML Kit 时更明显。识别前 recognize() 会自己保证引擎就绪。
+        new Thread(() -> CellOcr.init(getApplicationContext()), "kcb-ocr-warmup").start();
         setContentView(buildRoot());
         if (getIntent() != null && getIntent().getBooleanExtra("demo", false)) {
             makeDemo();
@@ -332,6 +334,7 @@ public class ImportActivity extends Activity {
         pd.setMessage("切格…");
         pd.setCancelable(true);
         pd.setOnCancelListener(d -> pipelineCancelled = true);
+        pipelineCancelled = false;   // 复位：否则取消过一次，本次 Activity 内再选图会直接判"已取消"
         pd.show();
         new Thread(() -> {
             GridCut.Grid g = null;
@@ -354,7 +357,11 @@ public class ImportActivity extends Activity {
                     final int d = done[0];
                     if (d % 6 == 0 || d == total) {
                         runOnUiThread(() -> {
-                            pd.setMessage("识别 " + d + "/" + total);
+                            if (isFinishing() || isDestroyed()) return;
+                            try {
+                                pd.setMessage("识别 " + d + "/" + total);
+                            } catch (Throwable ignored) {
+                            }
                         });
                     }
                 }

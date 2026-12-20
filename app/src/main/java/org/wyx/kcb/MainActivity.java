@@ -805,6 +805,8 @@ public class MainActivity extends Activity {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
+                        // Activity 已经销毁时别再碰 View，否则整条链把 Activity 拖住不释放
+                        if (isFinishing() || isDestroyed()) return;
                         engNote.setText(out);
                     }
                 });
