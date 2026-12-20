@@ -777,6 +777,42 @@ public class MainActivity extends Activity {
         list.addView(idCard);
         addSpace(list, 10);
 
+        // 识别引擎自检：这里的指纹能直接对上仓库 SHA256SUMS 的前 4 字节
+        LinearLayout engCard = card();
+        engCard.addView(sectionTitle("识别引擎"));
+        final TextView engNote = subNote("检测中…");
+        engCard.addView(engNote);
+        list.addView(engCard);
+        addSpace(list, 10);
+        Thread engT = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String txt;
+                try {
+                    CellOcr.init(getApplicationContext());
+                    if ("tflite".equals(CellOcr.engineName())) {
+                        txt = "单格识别：自训模型（" + CellOcr.modelTag() + "）\n"
+                                + "整表识别：ML Kit 中文（内置，不联网）";
+                    } else {
+                        txt = "单格识别：ML Kit 兜底（" + CellOcr.engineName() + "）\n"
+                                + "模型：" + CellOcr.modelTag()
+                                + (CellOcr.loadError().isEmpty() ? "" : "\n降级原因：" + CellOcr.loadError());
+                    }
+                } catch (Throwable t) {
+                    txt = "检测失败：" + t.getClass().getSimpleName() + ": " + t.getMessage();
+                }
+                final String out = txt;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        engNote.setText(out);
+                    }
+                });
+            }
+        }, "kcb-engine-check");
+        engT.setDaemon(true);
+        engT.start();
+
         // 作息表
         LinearLayout pfCard = card();
         pfCard.addView(sectionTitle("作息表"));

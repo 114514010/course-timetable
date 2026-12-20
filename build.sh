@@ -57,6 +57,7 @@ echo "[4/7] 链接资源与清单"
   --min-sdk-version 23 \
   --target-sdk-version 34 \
   --no-version-vectors \
+  -0 tflite \
   "$WORK/res.zip"
 
 echo "[5/7] 编译 Java"

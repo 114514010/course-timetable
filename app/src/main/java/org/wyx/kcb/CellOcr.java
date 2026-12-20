@@ -52,6 +52,8 @@ public final class CellOcr {
 
     static Engine engine;
     static String loadError = "";
+    /** 内置模型指纹，用于设置页自检；null=还没算过 */
+    static String modelTag = null;
 
     public static String engineName() {
         return engine == null ? "none" : engine.name();
@@ -61,7 +63,38 @@ public final class CellOcr {
         return loadError;
     }
 
+    /** 内置模型指纹：读 assets/model.tflite 现算 SHA-256 前 4 字节，只算一次 */
+    public static String modelTag() {
+        return modelTag == null ? "未检测" : modelTag;
+    }
+
+    static void computeModelTag(Context c) {
+        if (modelTag != null) return;
+        try {
+            InputStream in = c.getAssets().open("model.tflite");
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] b = new byte[8192];
+            int n;
+            long total = 0;
+            while ((n = in.read(b)) > 0) {
+                md.update(b, 0, n);
+                total += n;
+            }
+            in.close();
+            byte[] d = md.digest();
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 4; i++) {
+                if (i > 0) sb.append(' ');
+                sb.append(String.format("%02x", d[i]));
+            }
+            modelTag = "内置 " + (total / 1024) + " KB · " + sb;
+        } catch (Throwable t) {
+            modelTag = "未内置（走外挂通道）";
+        }
+    }
+
     public static synchronized void init(Context ctx) {
+        computeModelTag(ctx.getApplicationContext());
         if (engine != null) return;
         try {
             engine = new TfliteEngine(ctx.getApplicationContext());
@@ -100,6 +133,7 @@ public final class CellOcr {
         List<String> charset = new ArrayList<String>();
         int T = 80, C = 0;
         boolean inInt8 = false, outInt8 = false;
+        boolean outRank3 = true;
         boolean logits = true;
         ByteBuffer inBuf;   // 模型出口是 logits（int8 量化不压 softmax），解码前先软最大化
 
@@ -147,6 +181,13 @@ public final class CellOcr {
             if (C <= 0) C = charset.size();
             if (C <= 1) throw new Exception("charset 为空，模型无法解码");
             int[] shape = itp.getInputTensor(0).shape();
+            int[] oshape = itp.getOutputTensor(0).shape();
+            // 训练导出的模型输出是 [1,T,C]（3 维），也兼容 [1,T,C,1]；两者容器不能混用
+            outRank3 = oshape.length == 3;
+            if (oshape.length >= 2) {
+                int last = oshape[oshape.length - 1];
+                if (last > 0) C = last;
+            }
             inInt8 = itp.getInputTensor(0).dataType() == org.tensorflow.lite.DataType.INT8;
             outInt8 = itp.getOutputTensor(0).dataType() == org.tensorflow.lite.DataType.INT8;
             if (shape.length != 4 || shape[1] != IN_H || shape[2] != IN_W) {
@@ -172,8 +213,10 @@ public final class CellOcr {
                 inBuf.rewind();
                 byte[][][][] q = new byte[1][IN_H][IN_W][1];
                 if (outInt8) {
-                    byte[][][][] o = new byte[1][T][Math.max(C, 2)][1];
-                    itp.run(q, o);
+                    int CCC = Math.max(C, 2);
+                    byte[][][] o3 = outRank3 ? new byte[1][T][CCC] : null;
+                    byte[][][][] o = outRank3 ? null : new byte[1][T][CCC][1];
+                    itp.run(q, outRank3 ? (Object) o3 : (Object) o);
                     float scale = 1f;
                     int zp = 0;
                     try {
@@ -182,17 +225,19 @@ public final class CellOcr {
                         zp = t.quantizationParams().getZeroPoint();
                     } catch (Throwable ignored) {
                     }
-                    float[][] m = new float[T][Math.max(C, 2)];
+                    float[][] m = new float[T][CCC];
                     for (int i = 0; i < T; i++)
-                        for (int c = 0; c < m[0].length; c++)
-                            m[i][c] = (o[0][i][c][0] - zp) * scale;
+                        for (int c = 0; c < CCC; c++)
+                            m[i][c] = ((outRank3 ? o3[0][i][c] : o[0][i][c][0]) - zp) * scale;
                     return decode(m);
                 } else {
-                    float[][][][] o = new float[1][T][Math.max(C, 2)][1];
-                    itp.run(q, o);
-                    float[][] m = new float[T][Math.max(C, 2)];
+                    int CCC = Math.max(C, 2);
+                    float[][][] o3 = outRank3 ? new float[1][T][CCC] : null;
+                    float[][][][] o = outRank3 ? null : new float[1][T][CCC][1];
+                    itp.run(q, outRank3 ? (Object) o3 : (Object) o);
+                    float[][] m = new float[T][CCC];
                     for (int i = 0; i < T; i++)
-                        for (int c = 0; c < m[0].length; c++) m[i][c] = o[0][i][c][0];
+                        for (int c = 0; c < CCC; c++) m[i][c] = outRank3 ? o3[0][i][c] : o[0][i][c][0];
                     return decode(m);
                 }
             } else {
@@ -200,11 +245,13 @@ public final class CellOcr {
                 for (int y = 0; y < IN_H; y++) {
                     for (int x = 0; x < IN_W; x++) inb[0][y][x][0] = in[y * IN_W + x];
                 }
-                float[][][][] o = new float[1][T][Math.max(C, 2)][1];
-                itp.run(inb, o);
-                float[][] m = new float[T][Math.max(C, 2)];
+                int CCC = Math.max(C, 2);
+                float[][][] o3 = outRank3 ? new float[1][T][CCC] : null;
+                float[][][][] o = outRank3 ? null : new float[1][T][CCC][1];
+                itp.run(inb, outRank3 ? (Object) o3 : (Object) o);
+                float[][] m = new float[T][CCC];
                 for (int i = 0; i < T; i++)
-                    for (int c = 0; c < m[0].length; c++) m[i][c] = o[0][i][c][0];
+                    for (int c = 0; c < CCC; c++) m[i][c] = outRank3 ? o3[0][i][c] : o[0][i][c][0];
                 return decode(m);
             }
         }
