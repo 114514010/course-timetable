@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.wyx.kcb"
-    android:versionCode="8"
-    android:versionName="2.2.0">
+    android:versionCode="10"
+    android:versionName="2.3.1">
 
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34" />
 
@@ -11,7 +11,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@drawable/ic_launcher"
         android:label="课程表"
         android:supportsRtl="false"
@@ -29,9 +31,28 @@
             </intent-filter>
         </activity>
 
+
+        <activity
+            android:name=".ImportActivity"
+            android:exported="false"
+            android:label="切格识别"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
         <receiver
             android:name="org.wyx.kcb.Reminders$AlarmReceiver"
             android:exported="false" />
+
+        <!-- 开机 / 升级后重排提醒；没有它，重启会清空所有闹钟且永不重建 -->
+        <receiver
+            android:name="org.wyx.kcb.Reminders$BootReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
 
         <!-- ML Kit 离线模型初始化与组件注册（从各 AAR 清单合并而来） -->
         <provider

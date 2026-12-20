@@ -162,6 +162,11 @@ public class OcrParser {
     };
 
     static final Pattern DAY_PAT = Pattern.compile("(?:星期|周|礼拜)\\s*([一二三四五六日天])");
+    /** 08:10-08:55 这类时间段 */
+    static final Pattern TIME_PAT = Pattern.compile(
+            "(\\d{1,2})\\s*[:：]\\s*(\\d{2})\\s*[-–—~～至]\\s*(\\d{1,2})\\s*[:：]\\s*(\\d{2})");
+    /** 第1节 / 第一节 / 1 */
+    static final Pattern PERIOD_PAT = Pattern.compile("^第?([一二三四五六七八九十]{1,2}|\\d{1,2})节?$");
 
     static int dayIdxOfText(String t) {
         if (t == null) return -1;
@@ -235,7 +240,8 @@ public class OcrParser {
         if (t.matches("^\\d+$")) return "";
         if (t.matches("^\\d{1,2}[:：]\\d{2}([-–—~～至]\\d{1,2}[:：]\\d{2})?$")) return "";
         if (t.matches("^(上午|下午|中午|晚上|星期|周次|课程表|课表|时间)$")) return "";
-        return t.length() > 14 ? t.substring(0, 14) : t;
+        // 上限放宽到 24：真实科目名最长在 10 字左右，24 足以兜住「语文（含阅读）」这种带括号的
+        return t.length() > 24 ? t.substring(0, 24) : t;
     }
 
     static List<Hit> dayHitsOf(List<Line> items) {
@@ -459,7 +465,7 @@ public class OcrParser {
             }
             leftText = leftText.trim();
 
-            Matcher tm = Pattern.compile("(\\d{1,2})\\s*[:：]\\s*(\\d{2})\\s*[-–—~～至]\\s*(\\d{1,2})\\s*[:：]\\s*(\\d{2})").matcher(leftText);
+            Matcher tm = TIME_PAT.matcher(leftText);
             boolean hasTime = tm.find();
             periodNo++;
 
@@ -468,7 +474,7 @@ public class OcrParser {
             if (label.matches(".*(早读|晨读|早自习).*")) name = "早读";
             else if (label.matches("^晚自习[一二三四1234]?$")) name = label;
             else {
-                Matcher pm = Pattern.compile("^第?([一二三四五六七八九十]{1,2}|\\d{1,2})节?$").matcher(label);
+                Matcher pm = PERIOD_PAT.matcher(label);
                 if (pm.find()) {
                     int n = cnNum(pm.group(1));
                     name = n > 0 ? ("第" + n + "节") : ("第" + periodNo + "节");
@@ -529,7 +535,7 @@ public class OcrParser {
                     if (t.isEmpty()) continue;
                     int day = colDay.get(j);
                     String prev = rowMap.get(day);
-                    rowMap.put(day, prev == null ? t : prev + t);
+                    rowMap.put(day, prev == null ? t : (prev.contains(t) ? prev : prev + " / " + t));
                 }
             }
         }

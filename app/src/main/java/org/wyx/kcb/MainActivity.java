@@ -74,6 +74,15 @@ public class MainActivity extends Activity {
         selDay = (dow == Calendar.SUNDAY) ? 6 : dow - 2;
         setContentView(buildRoot());
         render();
+        if (store.brokenBackup != null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("数据损坏，已备份")
+                    .setMessage("上次保存的课表读不出来，已把原文另存为「" + store.brokenBackup
+                            + "」，并重建了一份空课表。\n\n"
+                            + "如果里面还有重要内容，可以用 .kcb 导入或用文字导入重新整理。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+        }
     }
 
     /* ================= 基础组件 ================= */
@@ -185,8 +194,19 @@ public class MainActivity extends Activity {
         return root;
     }
 
+    /** 正在跑的识别任务，取消时用 */
+    Ocr.Token ocrToken;
+
+    /** 最近一次渲染时的日期；跨天后要清掉 dateFor 缓存 */
+    static String lastRenderIso = "";
+
     void render() {
         try {
+            String todayIso = Schedule.todayISO();
+            if (!todayIso.equals(lastRenderIso)) {
+                lastRenderIso = todayIso;
+                if (store != null && store.sch != null) store.sch.clearDateCache();
+            }
             renderInner();
         } catch (Throwable t) {
             StringBuilder sb = new StringBuilder();
@@ -269,7 +289,7 @@ public class MainActivity extends Activity {
         chipsBar.addView(gap3, lp(8, 1));
 
         TextView ocr = chip("识别课表", true);
-        ocr.setOnClickListener(v -> pickImageForOcr());
+        ocr.setOnClickListener(v -> openGridImport());
         chipsBar.addView(ocr);
     }
 
@@ -300,12 +320,13 @@ public class MainActivity extends Activity {
         if (periods.length() == 0) {
             list.addView(emptyHint("还没有节次，去设置里加一节"));
         }
+        final String slotIso = store.sch.dateFor(store.targetWeek(), selDay);
         for (int i = 0; i < periods.length(); i++) {
             JSONObject p = periods.optJSONObject(i);
             if (p == null) continue;
             String pid = p.optString("id");
             boolean isBreak = "break".equals(p.optString("kind"));
-            JSONObject cobj = store.cellObj(selDay, pid);
+            JSONObject cobj = store.cellOn(slotIso, pid);
             String sid = cobj == null ? "" : cobj.optString("s", "");
             JSONObject sub = store.subjectById(sid);
             String st = cobj == null ? "" : cobj.optString("start", "");
@@ -313,8 +334,7 @@ public class MainActivity extends Activity {
             if (st.isEmpty()) st = p.optString("start");
             if (en.isEmpty()) en = p.optString("end");
             String note = cobj == null ? "" : cobj.optString("note", "");
-            final String slotIso = store.sch.dateFor(store.targetWeek(), selDay);
-            final boolean ov = store.overrideAt(slotIso, pid) != null;
+            final boolean ov = cobj != null && cobj.optBoolean("ov", false);
 
             LinearLayout line = row();
             line.setPadding(0, dp(3), 0, dp(3));
@@ -394,6 +414,8 @@ public class MainActivity extends Activity {
         table.addView(head);
 
         JSONArray periods = store.periods();
+        String[] dayIso = new String[7];
+        for (int d = 0; d < 7; d++) dayIso[d] = store.sch.dateFor(store.targetWeek(), d);
         for (int i = 0; i < periods.length(); i++) {
             JSONObject p = periods.optJSONObject(i);
             if (p == null) continue;
@@ -401,11 +423,13 @@ public class MainActivity extends Activity {
             tr.addView(gridCell(p.optString("name"), 44, true, 0, false));
             for (int d = 0; d < 7; d++) {
                 String pid0 = p.optString("id");
-                JSONObject cobj = store.cellObj(d, pid0);
+                JSONObject cobj = store.cellOn(dayIso[d], pid0);
                 String sid = cobj == null ? "" : cobj.optString("s", "");
                 JSONObject sub = store.subjectById(sid);
                 String note = cobj == null ? "" : cobj.optString("note", "");
-                String label = sub == null ? "" : sub.optString("name") + (note.isEmpty() ? "" : "*");
+                boolean ovd = cobj != null && cobj.optBoolean("ov", false);
+                String label = sub == null ? "" : sub.optString("name")
+                        + (note.isEmpty() ? "" : "*") + (ovd ? "·临" : "");
                 TextView cell = gridCell(label, 72, false,
                         sub == null ? C_CARD : parseColor(sub.optString("color", "#4A7CF7")), sub != null);
                 final int day = d;
@@ -573,9 +597,7 @@ public class MainActivity extends Activity {
         AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setView(box)
-                .setPositiveButton("保存", (d, w) -> saveCell(day, pid, iso, sid[0],
-                        eStart.getText().toString().trim(), eEnd.getText().toString().trim(),
-                        on[0], parseInt(eLead.getText().toString(), 5), eNote.getText().toString().trim()))
+                .setPositiveButton("保存", null)
                 .setNegativeButton("取消", null);
         if (isOv) {
             b.setNeutralButton("撤销临时更改", (d, w) -> {
@@ -588,19 +610,26 @@ public class MainActivity extends Activity {
                 afterEdit();
             });
         }
-        b.show();
+        AlertDialog dlg = b.create();
+        dlg.setOnShowListener(sv -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            boolean ok = saveCell(day, pid, iso, sid[0],
+                    eStart.getText().toString().trim(), eEnd.getText().toString().trim(),
+                    on[0], parseInt(eLead.getText().toString(), 5), eNote.getText().toString().trim());
+            if (ok) dlg.dismiss();
+        }));
+        dlg.show();
     }
 
-    void saveCell(int day, String pid, String iso, String sid, String st, String en,
-                  boolean on, int lead, String note) {
+    boolean saveCell(int day, String pid, String iso, String sid, String st, String en,
+                     boolean on, int lead, String note) {
         if (!validHm(st) || !validHm(en)) {
             toast("时间要写成 08:10 这种");
-            return;
+            return false;
         }
         if (iso != null) {
             if (sid.isEmpty()) {
                 toast("临时更改还没选科目");
-                return;
+                return false;
             }
             store.putOverride(iso, pid, sid, st, en, on, lead, note);
         } else {
@@ -608,6 +637,7 @@ public class MainActivity extends Activity {
             else store.sch.setCell(store.targetWeek(), day, pid, sid, st, en, on, lead, note);
         }
         afterEdit();
+        return true;
     }
 
     boolean validHm(String s) {
@@ -716,6 +746,7 @@ public class MainActivity extends Activity {
     void afterEdit() {
         store.save(this);
         scheduleReminders();
+        if (store != null && store.sch != null) store.sch.clearDateCache();
         render();
     }
 
@@ -731,8 +762,8 @@ public class MainActivity extends Activity {
         idCard.addView(sectionTitle("照片识别"));
         idCard.addView(subNote("拍课表照片 → 自动认成表格。离线完成，不联网；认不出会显示原始文字。"));
         LinearLayout btns = row();
-        TextView b1 = actionBtn("选照片识别", true);
-        b1.setOnClickListener(v -> pickImageForOcr());
+        TextView b1 = actionBtn("切格识别（新）", true);
+        b1.setOnClickListener(v -> openGridImport());
         TextView b2 = actionBtn("粘贴文字导入", false);
         b2.setOnClickListener(v -> pastePanel());
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(42));
@@ -1259,6 +1290,25 @@ public class MainActivity extends Activity {
 
     /* ================= 识别 ================= */
 
+    /** 切格 + 逐格识别（模块 A + B），结果写回后由 onResume 刷新 */
+    void openGridImport() {
+        try {
+            startActivity(new Intent(this, ImportActivity.class));
+        } catch (Exception e) {
+            toast("打不开切格页：" + e.getMessage());
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (ImportActivity.DIRTY) {
+            ImportActivity.DIRTY = false;
+            store = Store.load(this);
+            render();
+        }
+    }
+
     void pickImageForOcr() {
         Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         it.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1273,13 +1323,18 @@ public class MainActivity extends Activity {
     void runOcr(final Uri uri) {
         final ProgressDialog pd = new ProgressDialog(this);
         pd.setMessage("正在识别，会跑两三次比对，等一下…");
-        pd.setCancelable(false);
+        pd.setCancelable(true);
+        pd.setOnCancelListener(dd -> {
+            if (ocrToken != null) ocrToken.cancel();
+        });
         pd.show();
+        final Ocr.Token token = new Ocr.Token();
+        ocrToken = token;
         new Thread(() -> {
             String json = null;
             String err = null;
             try {
-                json = Ocr.recognize(this, uri);
+                json = Ocr.recognize(getApplicationContext(), uri, token);
             } catch (Throwable t) {
                 err = t.getClass().getSimpleName() + ": " + t.getMessage();
             }
@@ -1289,6 +1344,12 @@ public class MainActivity extends Activity {
                 try {
                     pd.dismiss();
                 } catch (Exception ignored) {
+                }
+                // Activity 已经销毁（旋转/切后台/返回）时不要再碰 UI，否则 BadTokenException
+                if (isFinishing() || isDestroyed()) return;
+                if (token.isCancelled()) {
+                    toast("已取消识别");
+                    return;
                 }
                 if (fe != null || fj == null) {
                     showRaw("识别引擎出错", fe == null ? "没有返回结果" : fe, "");
@@ -1324,51 +1385,94 @@ public class MainActivity extends Activity {
     void confirmDraft(final OcrParser.Draft d) {
         new AlertDialog.Builder(this)
                 .setTitle("识别到 " + d.summary)
-                .setItems(new String[]{"覆盖当前课表（所有周）"}, (dd, which) -> applyDraft(d, false))
+                .setItems(new String[]{"覆盖并清空当前课表（所有周）"}, (dd, which) -> applyDraft(d, false))
                 .setNegativeButton("取消", null)
                 .show();
     }
 
     void applyDraft(OcrParser.Draft d, boolean newProfile) {
         try {
-            // 节次：识别结果如果没有对应节次，补齐
             JSONArray periods = store.sch.periods();
-            for (int i = periods.length(); i < d.periods.length(); i++) {
-                JSONObject src = d.periods.optJSONObject(i);
-                JSONObject o = new JSONObject();
-                o.put("id", Store.uid());
-                o.put("name", src == null ? ("第" + (i + 1) + "节") : src.optString("name"));
-                o.put("start", src == null ? "" : src.optString("start"));
-                o.put("end", src == null ? "" : src.optString("end"));
-                o.put("kind", "lesson");
-                periods.put(o);
+
+            // 1) 建「节次名 → id」映射，跳过 break 行（大课间/午休/晚餐活动不该被写成课）
+            java.util.HashMap<String, String> byName = new java.util.HashMap<>();
+            java.util.ArrayList<JSONObject> lessons = new java.util.ArrayList<>();
+            for (int i = 0; i < periods.length(); i++) {
+                JSONObject p = periods.optJSONObject(i);
+                if (p == null) continue;
+                if ("break".equals(p.optString("kind"))) continue;
+                lessons.add(p);
+                String nm = p.optString("name", "").trim();
+                if (!nm.isEmpty()) byName.put(nm, p.optString("id"));
             }
+
+            // 2) 先清空：按钮写的是「覆盖并清空当前课表（所有周）」，代码就得这么做
+            JSONArray ws = store.state.getJSONArray("weeks");
+            for (int i = 0; i < ws.length(); i++) {
+                JSONObject wk = ws.optJSONObject(i);
+                if (wk != null) wk.put("days", new JSONObject());
+            }
+
             int lead = store.state.optJSONObject("remind") == null ? 5
                     : store.state.optJSONObject("remind").optInt("lead", 5);
-            for (int w = 1; w <= store.sch.cycle(); w++) {
-                for (int i = 0; i < d.periods.length() && i < periods.length(); i++) {
-                    String pidx = String.valueOf(i);
-                    JSONObject per = periods.optJSONObject(i);
-                    if (per == null) continue;
-                    for (int day = 0; day < 7; day++) {
-                        JSONObject rowObj = d.cells.optJSONObject(String.valueOf(day));
-                        if (rowObj == null) continue;
-                        String name = rowObj.optString(pidx, "");
-                        if (name == null || name.isEmpty()) continue;
-                        JSONObject sub = store.subjectByName(name);
-                        String sid;
-                        if (sub == null) {
-                            sub = new JSONObject();
-                            sid = Store.uid();
-                            sub.put("id", sid);
-                            sub.put("name", name);
-                            sub.put("color", Store.PALETTE[store.subjects().length() % Store.PALETTE.length]);
-                            store.state.getJSONArray("subjects").put(sub);
-                        } else {
-                            sid = sub.optString("id");
+            JSONArray subjectsArr = store.state.getJSONArray("subjects");
+
+            for (int i = 0; i < d.periods.length(); i++) {
+                JSONObject src = d.periods.optJSONObject(i);
+                String pname = src == null ? "" : src.optString("name", "").trim();
+                String pid = pname.isEmpty() ? null : byName.get(pname);
+                JSONObject per = null;
+
+                if (pid != null) {
+                    for (int k = 0; k < lessons.size(); k++) {
+                        if (pid.equals(lessons.get(k).optString("id"))) {
+                            per = lessons.get(k);
+                            break;
                         }
-                        store.sch.setCell(w, day, per.optString("id"), sid,
-                                per.optString("start"), per.optString("end"), true, lead, "");
+                    }
+                }
+                if (per == null && i < lessons.size()) {
+                    // 名字对不上（如「第一节」vs「第1节」）：退回按下标取非 break 节次
+                    per = lessons.get(i);
+                    pid = per.optString("id");
+                }
+                if (per == null) {
+                    // 位置也不够：新建一个真实节次，别再往 break 行上写
+                    per = new JSONObject();
+                    pid = Store.uidUniq(store.state);
+                    per.put("id", pid);
+                    per.put("name", pname.isEmpty() ? ("第" + (i + 1) + "节") : pname);
+                    per.put("start", src == null ? "" : src.optString("start"));
+                    per.put("end", src == null ? "" : src.optString("end"));
+                    per.put("kind", "lesson");
+                    periods.put(per);
+                    lessons.add(per);
+                    if (!pname.isEmpty()) byName.put(pname, pid);
+                }
+
+                String start = per.optString("start", "");
+                String end = per.optString("end", "");
+                String pidx = String.valueOf(i);
+
+                for (int day = 0; day < 7; day++) {
+                    JSONObject rowObj = d.cells.optJSONObject(String.valueOf(day));
+                    if (rowObj == null) continue;
+                    String name = rowObj.optString(pidx, "");
+                    if (name == null || name.isEmpty()) continue;
+                    JSONObject sub = store.subjectByName(name);
+                    String sid;
+                    if (sub == null) {
+                        sub = new JSONObject();
+                        sid = Store.uidUniq(store.state);
+                        sub.put("id", sid);
+                        sub.put("name", name);
+                        sub.put("color", Store.PALETTE[subjectsArr.length() % Store.PALETTE.length]);
+                        subjectsArr.put(sub);
+                    } else {
+                        sid = sub.optString("id");
+                    }
+                    for (int w = 1; w <= store.sch.cycle(); w++) {
+                        store.sch.setCell(w, day, pid, sid, start, end, true, lead, "");
                     }
                 }
             }
@@ -1377,7 +1481,7 @@ public class MainActivity extends Activity {
             settingsMode = false;
             weekMode = false;
             render();
-            toast("已导入：" + d.summary);
+            toast("已覆盖导入：" + d.summary);
         } catch (Exception e) {
             toast("导入失败：" + e.getMessage());
         }
@@ -1414,7 +1518,7 @@ public class MainActivity extends Activity {
     void exportKcb() {
         Intent it = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         it.addCategory(Intent.CATEGORY_OPENABLE);
-        it.setType("application/octet-stream");
+        it.setType("text/plain");
         it.putExtra(Intent.EXTRA_TITLE, "课程表.kcb");
         try {
             startActivityForResult(it, REQ_EXPORT);
@@ -1434,14 +1538,27 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 课表文件实际只有几十 KB，4MB 已经宽松；超了直接拒，别把 heap 撑爆 */
+    static final int MAX_KCB = 4 * 1024 * 1024;
+
     String readAll(Uri uri) throws Exception {
         InputStream in = getContentResolver().openInputStream(uri);
         if (in == null) throw new Exception("打不开文件");
         ByteArrayOutputStream bo = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-        in.close();
+        int n, total = 0;
+        try {
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > MAX_KCB) throw new Exception("文件超过 4MB，不是课表文件");
+                bo.write(buf, 0, n);
+            }
+        } finally {
+            try {
+                in.close();
+            } catch (Exception ignored) {
+            }
+        }
         return bo.toString("UTF-8");
     }
 
@@ -1493,49 +1610,8 @@ public class MainActivity extends Activity {
 
     void scheduleReminders() {
         try {
-            JSONObject rj = store.state.optJSONObject("remind");
-            boolean on = rj == null || rj.optBoolean("enabled", true);
-            if (!on) {
-                Reminders.schedule(this, "[]");
-                return;
-            }
-            int defLead = rj == null ? 5 : rj.optInt("lead", 5);
-            JSONArray out = new JSONArray();
-            Calendar day = Calendar.getInstance();
-            for (int k = 0; k < 8 && out.length() < 70; k++) {
-                Calendar d = (Calendar) day.clone();
-                d.add(Calendar.DAY_OF_MONTH, k);
-                String iso = Store.isoDate(d.getTime());
-                JSONArray slots = store.resolve(iso);
-                for (int i = 0; i < slots.length() && out.length() < 70; i++) {
-                    JSONObject o = slots.optJSONObject(i);
-                    if (o == null) continue;
-                    if ("break".equals(o.optString("kind"))) continue;
-                    String sid = o.optString("s", "");
-                    if (sid.isEmpty() || !o.optBoolean("on", true)) continue;
-                    JSONObject sub = store.subjectById(sid);
-                    if (sub == null) continue;
-                    int startMin = Store.toMin(o.optString("start", ""));
-                    if (startMin <= 0) continue;
-                    int lead = o.optInt("lead", defLead);
-                    Calendar at = (Calendar) d.clone();
-                    int m = startMin - lead;
-                    at.set(Calendar.HOUR_OF_DAY, Math.max(0, m / 60));
-                    at.set(Calendar.MINUTE, Math.max(0, m % 60));
-                    at.set(Calendar.SECOND, 0);
-                    at.set(Calendar.MILLISECOND, 0);
-                    if (at.getTimeInMillis() < System.currentTimeMillis() + 10000) continue;
-                    JSONObject item = new JSONObject();
-                    item.put("at", at.getTimeInMillis());
-                    item.put("title", sub.optString("name") + " · " + o.optString("pname"));
-                    String text = o.optString("start") + "-" + o.optString("end") + " 上课";
-                    if (!o.optString("note").isEmpty()) text += " · " + o.optString("note");
-                    if (o.optBoolean("ov")) text += "（临时更改）";
-                    item.put("text", text);
-                    out.put(item);
-                }
-            }
-            Reminders.schedule(this, out.toString());
+            Reminders.schedule(this,
+                    Reminders.plan(store, Reminders.WINDOW_DAYS, Reminders.MAX_ITEMS));
         } catch (Exception ignored) {
         }
     }

@@ -56,16 +56,46 @@ public class Store {
         JSONObject data = null;
         String raw = sp.getString(KEY, null);
         if (raw == null) raw = sp.getString(LEGACY_KEY, null);
+        boolean broken = false;
         if (raw != null) {
             try {
                 data = new JSONObject(raw);
             } catch (Exception ignored) {
+                broken = true;   // 解析失败：原文先备份，再重建，别直接覆盖
             }
         }
-        s.state = data == null ? defaultState() : Schedule.migrate(data);
+        if (broken && raw != null) {
+            try {
+                String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+                sp.edit().putString("kcb-data-broken-" + stamp, raw).apply();
+                s.brokenBackup = "kcb-data-broken-" + stamp;
+            } catch (Exception ignored) {
+            }
+        }
+        JSONObject migrated = null;
+        if (data != null) {
+            migrated = Schedule.migrate(data);
+            // migrate 自己也会吞异常返回空表：原文有 weeks、迁完却没了，也算"丢了"，同样备份
+            if (!broken && migrated != null && emptyWeeks(migrated) && !emptyWeeks(data)) {
+                broken = true;
+                try {
+                    String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+                    sp.edit().putString("kcb-data-broken-" + stamp, raw).apply();
+                    s.brokenBackup = "kcb-data-broken-" + stamp;
+                } catch (Exception ignored) {
+                }
+                migrated = null;
+            }
+        }
+        s.state = migrated == null ? defaultState() : migrated;
         s.sch = new Schedule(s.state);
-        if (data == null) s.save(c);
+        if (migrated == null) s.save(c);
         return s;
+    }
+
+    static boolean emptyWeeks(JSONObject o) {
+        JSONArray ws = o.optJSONArray("weeks");
+        return ws == null || ws.length() == 0;
     }
 
     public void save(Context c) {
@@ -78,6 +108,38 @@ public class Store {
 
     public static String uid() {
         return UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+    }
+
+    /** 损坏数据的备份键名（非空表示本次加载时救过一份原文） */
+    public String brokenBackup;
+
+    /** 这个 id 是否已被科目/节次占用 */
+    public static boolean idUsed(JSONObject st, String id) {
+        if (st == null || id == null) return false;
+        JSONArray subs = st.optJSONArray("subjects");
+        if (subs != null) {
+            for (int i = 0; i < subs.length(); i++) {
+                JSONObject o = subs.optJSONObject(i);
+                if (o != null && id.equals(o.optString("id"))) return true;
+            }
+        }
+        JSONArray ps = st.optJSONArray("periods");
+        if (ps != null) {
+            for (int i = 0; i < ps.length(); i++) {
+                JSONObject o = ps.optJSONObject(i);
+                if (o != null && id.equals(o.optString("id"))) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 批量建科目时用：保证不与已有 id 撞车 */
+    public static String uidUniq(JSONObject st) {
+        for (int k = 0; k < 50; k++) {
+            String id = uid();
+            if (!idUsed(st, id)) return id;
+        }
+        return UUID.randomUUID().toString().replace("-", "");
     }
 
     public static String isoDate(Date d) {
@@ -197,6 +259,11 @@ public class Store {
     /** 目标周某格子的完整细胞（可能为 null）。 */
     public JSONObject cellObj(int day, String pid) {
         return sch.cellAt(targetWeek(), day, pid);
+    }
+
+    /** 某日期某节“实际怎么上”：临时更改优先，其次循环模板（可能为 null）。 */
+    public JSONObject cellOn(String iso, String pid) {
+        return sch.cellAtDate(iso, pid);
     }
 
     public void setCell(int day, String pid, String sid, Context c) {

@@ -72,11 +72,32 @@ public class Kcb {
                 r.msg = "文件版本过高，请升级 App";
                 return r;
             }
+            int verNum = 1;
+            try {
+                if (version != null && !version.isEmpty()) verNum = Integer.parseInt(version);
+            } catch (Exception ignored) {
+                verNum = 1;
+            }
+            // v2 起校验值必须存在；v1 老文件当年可能没写，放行以保兼容（迁移逻辑仍在）
+            if (verNum >= 2 && (checksum == null || checksum.isEmpty())) {
+                r.msg = "文件头缺少校验值，可能不完整（请重新导出）";
+                return r;
+            }
             if (checksum != null && !checksum.isEmpty() && !hash8(payload).equals(checksum)) {
-                r.msg = "文件不完整或已被修改";
+                r.msg = "文件内容与校验值不符，可能不完整或已被修改";
                 return r;
             }
             JSONObject raw = new JSONObject(payload);
+            // 结构上限：防止一个刻意构造的文件把内存/列表打爆
+            JSONArray ps0 = raw.optJSONArray("periods");
+            JSONArray sb0 = raw.optJSONArray("subjects");
+            JSONArray wk0 = raw.optJSONArray("weeks");
+            if ((ps0 != null && ps0.length() > 64)
+                    || (sb0 != null && sb0.length() > 400)
+                    || (wk0 != null && wk0.length() > 64)) {
+                r.msg = "文件内容超出正常课表规模，已拒绝";
+                return r;
+            }
             JSONObject data = Schedule.migrate(raw);
             JSONArray periods = data.optJSONArray("periods");
             if (periods == null || periods.length() == 0) {

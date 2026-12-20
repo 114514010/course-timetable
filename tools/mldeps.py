@@ -26,7 +26,8 @@ MIRRORS = [
     "https://repo1.maven.org/maven2",
 ]
 NS = "{http://maven.apache.org/POM/4.0.0}"
-ABIS = ["arm64-v8a", "armeabi-v7a"]
+# 默认两个 ABI，行为与之前一致；想瘦身可 KCB_ABIS=arm64-v8a
+ABIS = [a.strip() for a in os.environ.get("KCB_ABIS", "arm64-v8a,armeabi-v7a").split(",") if a.strip()]
 
 
 def fetch(url, dest):

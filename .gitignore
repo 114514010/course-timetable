@@ -1,7 +1,16 @@
 build/
-dist/
 keystore/
 *.jks
 *.apk
 *.idsig
+third_party/
+
+# 真实课表、构建产物、OCR 打包物一律不进仓库
+dist/
 *.kcb
+
+# 测试用的临时依赖与编译产物
+tools/parser-test/json.jar
+tools/parser-test/org/
+tools/parser-test/cls/
+tools/parser-test/*.class

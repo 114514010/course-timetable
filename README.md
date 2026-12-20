@@ -1,5 +1,9 @@
 # 课程表（KCB Timetable）
 
+> **这个 App 的清单里没有 `INTERNET` 权限。** 装好之后它连不上网，也就不存在上传课表、埋点回传、广告请求这类事情。OCR 模型打包在 APK 内，识别全程在本机完成；`.kcb` 文件也只在你选的地方读写。
+>
+> 数据边界：只存本机 SharedPreferences，`allowBackup=false`，不进云备份、不参与设备迁移。
+
 一个装在 Android 平板/手机上的**可自定义课程表** App：每节课上什么、几点开始几点下课、要不要提醒、备注写什么，都逐节可改；支持单双周以及任意 N 周循环、按日期的临时更改、上课提醒；整张课表能导出成专有的 `.kcb` 文件，换机迁移或发给同学都用它。
 
 无广告、无账号、不联网，数据只存本机。
@@ -76,8 +80,6 @@ checksum=6006b28c
 
 ```bash
 export SDK_ROOT=/path/to/android-sdk
-export KS_PASS='你的签名口令'      # 必填，脚本不内置任何口令
-# export KEY_PASS='...'           # 可选，默认与 KS_PASS 相同
 ./build.sh
 # 首次会自动拉 ML Kit 依赖（约 30 MB AAR，缓存在 third_party/，不入库）
 # 产物：build/课程表.apk

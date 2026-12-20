@@ -1,0 +1,548 @@
+package org.wyx.kcb;
+
+import android.graphics.Bitmap;
+import android.graphics.Color;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * 切格 v2.1 的 Java 移植（对应 PIPELINE-SPEC v1.1 的模块 A）。
+ *
+ * 输出**物理网格**：含表头行与节次列，语义剥离交给上层（layout.headerRows / labelCols）。
+ *
+ * 流程：灰度 → 自适应二值化 → 长线段连通域直接量倾斜角（PCA，不做旋转搜索）
+ *      → 旋正 → 横竖长线形态学开运算 → 线聚类 + 等距栅格补漏
+ *      → 上下补带（表头）/ 去底部空带 → 逐格内缩裁切 → 统一 400×128
+ */
+public final class GridCut {
+
+    public static final int CELL_W = 400, CELL_H = 128;
+    static final int WORK_MAX = 1400;     // 分析用最大边
+    static final int BLOCK = 31, C_CONST = 15;
+    static final float BAND_INK = 0.012f, BAND_EMPTY = 0.010f;
+
+    public static class Cell {
+        public int r, c;
+        public int[] quad = new int[8];   // 原图坐标 x1,y1,x2,y1,x2,y2,x1,y2
+        public float ink;
+        public Bitmap img;                // 400×128 灰度
+        public String text = "";
+        public float conf = -1f;
+        public String engine = "";
+    }
+
+    public static class Grid {
+        public String status = "ok";
+
+        void warn(String s) {
+            if (!warnings.contains(s)) warnings.add(s);
+        }
+        public int hLines = 0, vLines = 0;
+        public final List<String> warnings = new ArrayList<String>();
+        public int rows, cols;
+        public int headerRows = 1, labelCols = 1;
+        public int w, h;
+        public float skew;
+        public long ms;
+        public final List<Cell> cells = new ArrayList<Cell>();
+        public int[] rowBounds, colBounds;
+
+        public boolean ok() {
+            return "ok".equals(status) || "manual".equals(status);
+        }
+    }
+
+    /* ===================== 对外入口 ===================== */
+
+    /** 表格感：弯/糊的课表抽不出长直线，但总有若干整行或整列墨迹很重。
+     *  用它区分"这是张课表但没切出来"（need_retake）与"压根没课表"（error）。 */
+    private static boolean looksLikeTable(boolean[] ink, int w, int h) {
+        int rows = 0, cols = 0;
+        for (int y = 0; y < h; y++) {
+            int base = y * w, c = 0;
+            for (int x = 0; x < w; x++) if (ink[base + x]) c++;
+            if (c > w * 0.35f) rows++;
+        }
+        if (rows >= 4) return true;
+        for (int x = 0; x < w; x++) {
+            int c = 0;
+            for (int y = 0; y < h; y++) if (ink[y * w + x]) c++;
+            if (c > h * 0.35f) cols++;
+        }
+        return cols >= 4;
+    }
+
+    public static Grid cut(Bitmap src) {
+        long t0 = System.currentTimeMillis();
+        Grid g = new Grid();
+        g.w = src.getWidth();
+        g.h = src.getHeight();
+
+        // 1) 缩放到分析尺寸
+        float s = 1f;
+        int maxSide = Math.max(g.w, g.h);
+        if (maxSide > WORK_MAX) s = (float) WORK_MAX / maxSide;
+        int w = Math.max(1, Math.round(g.w * s)), h = Math.max(1, Math.round(g.h * s));
+        Bitmap small = (s < 1f) ? Bitmap.createScaledBitmap(src, w, h, true) : src;
+        int[] px = new int[w * h];
+        small.getPixels(px, 0, w, 0, 0, w, h);
+        int[] gray = new int[w * h];
+        for (int i = 0; i < px.length; i++) {
+            int c = px[i];
+            int r = (c >> 16) & 0xFF, gg = (c >> 8) & 0xFF, b = c & 0xFF;
+            gray[i] = (299 * r + 587 * gg + 114 * b) / 1000;
+        }
+        if (small != src) small.recycle();
+
+        // 2) 倾斜角：从长线段连通域直接量
+        boolean[] ink = adaptive(gray, w, h);
+        float skewDeg = measureSkew(ink, w, h);
+        g.skew = skewDeg;
+
+        // 3) 旋正
+        int[] rot = rotate(gray, w, h, skewDeg);
+        boolean[] rink = adaptive(rot, w, h);
+        long[] integ = integral(rink, w, h);
+
+        int kh = Math.max(9, w / 10), kv = Math.max(9, h / 10);
+        boolean[] hor = openH(rink, w, h, kh);
+        boolean[] ver = openV(rink, w, h, kv);
+
+        List<Integer> hl = cluster(lineCenters(hor, w, h, true, 0.30f), 14);
+        List<Integer> vl = cluster(lineCenters(ver, w, h, false, 0.30f), 14);
+
+        // 4) 行栅格
+        int[] rowB = rowLattice(hl, w, h, integ);
+        // 5) 列
+        int[] colB = columnBounds(vl, w, h);
+
+        g.hLines = hl.size();
+        g.vLines = vl.size();
+        if (rowB.length < 3 || colB.length < 3) {
+            // 找到线但栅格不自洽 → 让用户重拍；一条线都没有 → 根本没课表
+            if (hl.size() >= 3 || vl.size() >= 3) {
+                g.status = "need_retake";
+                g.warn("TOO_WARPED");
+                if (hl.size() < 3) g.warn("LINES_MISSING_H");
+                if (vl.size() < 3) g.warn("LINES_MISSING_V");
+            } else if (looksLikeTable(ink, w, h)) {
+                // 有线感但抽不出直栅格：十有八九是弯纸/透视，让用户重拍，别报"没找到课表"
+                g.status = "need_retake";
+                g.warn("TOO_WARPED");
+            } else {
+                g.status = "error";
+                g.warn("NO_TABLE");
+            }
+            g.ms = System.currentTimeMillis() - t0;
+            return g;
+        }
+        g.rowBounds = rowB;
+        g.colBounds = colB;
+        g.rows = rowB.length - 1;
+        g.cols = colB.length - 1;
+
+        // 6) 列宽严重不均 → 溢出格
+        float medW = medianDiff(colB);
+        float minW = Float.MAX_VALUE;
+        for (int i = 1; i < colB.length; i++) minW = Math.min(minW, colB[i] - colB[i - 1]);
+        if (minW < medW * 0.35f) {
+            g.warn("OVERFLOW_CELL");
+            g.status = "manual";
+        }
+        if (Math.abs(skewDeg) > 15f) {
+            g.warn("LOW_CONTRAST");
+            g.status = "need_retake";
+        }
+
+        // 7) 逐格裁切
+        for (int ri = 0; ri + 1 < rowB.length; ri++) {
+            int y1 = rowB[ri], y2 = rowB[ri + 1];
+            int py = Math.round((y2 - y1) * 0.06f);
+            for (int ci = 0; ci + 1 < colB.length; ci++) {
+                int x1 = colB[ci], x2 = colB[ci + 1];
+                int pxi = Math.round((x2 - x1) * 0.06f);
+                int ax1 = x1 + pxi, ay1 = y1 + py, ax2 = x2 - pxi, ay2 = y2 - py;
+                if (ax2 - ax1 < 8 || ay2 - ay1 < 8) continue;
+
+                Cell cell = new Cell();
+                cell.r = ri + 1;
+                cell.c = ci + 1;
+                cell.ink = rectInk(integ, w, h, ax1, ay1, ax2, ay2);
+                cell.img = cropResize(rot, w, h, ax1, ay1, ax2, ay2);
+                // 原始图坐标（反旋 + 反缩放）
+                int[] q = untransform(ax1, ay1, ax2, ay2, w, h, skewDeg, 1f / s);
+                System.arraycopy(q, 0, cell.quad, 0, 8);
+                g.cells.add(cell);
+            }
+        }
+        g.ms = System.currentTimeMillis() - t0;
+        return g;
+    }
+
+    /* ===================== 二值化 / 积分图 ===================== */
+
+    static boolean[] adaptive(int[] gray, int w, int h) {
+        long[] ii = new long[(w + 1) * (h + 1)];
+        for (int y = 0; y < h; y++) {
+            long rowSum = 0;
+            for (int x = 0; x < w; x++) {
+                rowSum += gray[y * w + x];
+                ii[(y + 1) * (w + 1) + (x + 1)] = ii[y * (w + 1) + (x + 1)] + rowSum;
+            }
+        }
+        boolean[] out = new boolean[w * h];
+        int r = BLOCK / 2;
+        for (int y = 0; y < h; y++) {
+            int y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+            for (int x = 0; x < w; x++) {
+                int x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+                long sum = ii[y1 * (w + 1) + x1] - ii[y0 * (w + 1) + x1]
+                        - ii[y1 * (w + 1) + x0] + ii[y0 * (w + 1) + x0];
+                int cnt = (y1 - y0) * (x1 - x0);
+                int mean = (int) (sum / Math.max(1, cnt));
+                out[y * w + x] = gray[y * w + x] < mean - C_CONST;
+            }
+        }
+        return out;
+    }
+
+    static long[] integral(boolean[] ink, int w, int h) {
+        long[] ii = new long[(w + 1) * (h + 1)];
+        for (int y = 0; y < h; y++) {
+            long rowSum = 0;
+            for (int x = 0; x < w; x++) {
+                if (ink[y * w + x]) rowSum++;
+                ii[(y + 1) * (w + 1) + (x + 1)] = ii[y * (w + 1) + (x + 1)] + rowSum;
+            }
+        }
+        return ii;
+    }
+
+    static float rectInk(long[] ii, int w, int h, int x1, int y1, int x2, int y2) {
+        x1 = Math.max(0, x1); y1 = Math.max(0, y1);
+        x2 = Math.min(w, x2); y2 = Math.min(h, y2);
+        if (x2 <= x1 || y2 <= y1) return 0f;
+        long s = ii[y2 * (w + 1) + x2] - ii[y1 * (w + 1) + x2]
+                - ii[y2 * (w + 1) + x1] + ii[y1 * (w + 1) + x1];
+        return (float) s / ((x2 - x1) * (y2 - y1));
+    }
+
+    /* ===================== 倾斜角 ===================== */
+
+    /** 长线段连通域做 PCA，取角度中位数；不做角度遍历搜索。 */
+    static float measureSkew(boolean[] ink, int w, int h) {
+        boolean[] big = dilate(ink, w, h, 2);
+        int[] lab = new int[w * h];
+        Arrays.fill(lab, -1);
+        int[] stack = new int[w * h];
+        List<Float> angles = new ArrayList<Float>();
+        int minLen = (int) (w * 0.25f);
+        for (int i = 0; i < w * h; i++) {
+            if (!big[i] || lab[i] >= 0) continue;
+            int sp = 0;
+            stack[sp++] = i;
+            lab[i] = i;
+            int n = 0;
+            double sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
+            int minX = w, maxX = 0, minY = h, maxY = 0;
+            while (sp > 0) {
+                int p = stack[--sp];
+                int x = p % w, y = p / w;
+                n++;
+                sx += x; sy += y; sxx += (double) x * x; sxy += (double) x * y; syy += (double) y * y;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int nx = x + dx, ny = y + dy;
+                        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                        int q = ny * w + nx;
+                        if (big[q] && lab[q] < 0) {
+                            lab[q] = i;
+                            stack[sp++] = q;
+                        }
+                    }
+                }
+            }
+            int bw = maxX - minX + 1, bh = maxY - minY + 1;
+            if (n < minLen || bw < minLen || bh > 90 || bh > bw) continue;
+            double mx = sx / n, my = sy / n;
+            double cxx = sxx / n - mx * mx, cyy = syy / n - my * my, cxy = sxy / n - mx * my;
+            if (Math.abs(cxx) < 1e-6) continue;
+            double slope;
+            // 主轴角度：cov 矩阵特征向量
+            double theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+            slope = Math.tan(theta);
+            double deg = Math.toDegrees(Math.atan(slope));
+            if (Math.abs(deg) < 8) angles.add((float) deg);
+        }
+        if (angles.isEmpty()) return 0f;
+        float[] arr = new float[angles.size()];
+        for (int i = 0; i < arr.length; i++) arr[i] = angles.get(i);
+        Arrays.sort(arr);
+        return arr[arr.length / 2];
+    }
+
+    static boolean[] dilate(boolean[] ink, int w, int h, int r) {
+        long[] ii = integral(ink, w, h);
+        boolean[] out = new boolean[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+                int y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+                long s = ii[y1 * (w + 1) + x1] - ii[y0 * (w + 1) + x1]
+                        - ii[y1 * (w + 1) + x0] + ii[y0 * (w + 1) + x0];
+                out[y * w + x] = s > 0;
+            }
+        }
+        return out;
+    }
+
+    static int[] rotate(int[] gray, int w, int h, float deg) {
+        if (Math.abs(deg) < 0.15f) return gray.clone();
+        double a = Math.toRadians(-deg), ca = Math.cos(a), sa = Math.sin(a);
+        double cx = w / 2.0, cy = h / 2.0;
+        int[] out = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                double dx = x - cx, dy = y - cy;
+                double sx = ca * dx - sa * dy + cx;
+                double sy = sa * dx + ca * dy + cy;
+                out[y * w + x] = bilinear(gray, w, h, sx, sy);
+            }
+        }
+        return out;
+    }
+
+    static int bilinear(int[] g, int w, int h, double x, double y) {
+        if (x < 0 || y < 0 || x > w - 1 || y > h - 1) return 255;
+        int x0 = (int) x, y0 = (int) y;
+        int x1 = Math.min(w - 1, x0 + 1), y1 = Math.min(h - 1, y0 + 1);
+        double fx = x - x0, fy = y - y0;
+        double v = g[y0 * w + x0] * (1 - fx) * (1 - fy) + g[y0 * w + x1] * fx * (1 - fy)
+                + g[y1 * w + x0] * (1 - fx) * fy + g[y1 * w + x1] * fx * fy;
+        return (int) Math.max(0, Math.min(255, v));
+    }
+
+    /** 工作坐标 → 原图坐标（反旋 + 反缩放），返回四个角 x1,y1,x2,y1,x2,y2,x1,y2 的 bbox */
+    static int[] untransform(int ax1, int ay1, int ax2, int ay2, int w, int h, float deg, float invScale) {
+        double a = Math.toRadians(deg), ca = Math.cos(a), sa = Math.sin(a);
+        double cx = w / 2.0, cy = h / 2.0;
+        int[] xs = {ax1, ax2, ax2, ax1}, ys = {ay1, ay1, ay2, ay2};
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, maxX = 0, maxY = 0;
+        for (int i = 0; i < 4; i++) {
+            double dx = xs[i] - cx, dy = ys[i] - cy;
+            double ox = (ca * dx - sa * dy + cx) * invScale;
+            double oy = (sa * dx + ca * dy + cy) * invScale;
+            minX = (int) Math.min(minX, ox);
+            maxX = (int) Math.max(maxX, ox);
+            minY = (int) Math.min(minY, oy);
+            maxY = (int) Math.max(maxY, oy);
+        }
+        return new int[]{minX, minY, maxX, minY, maxX, maxY, minX, maxY};
+    }
+
+    /* ===================== 形态学 / 线检测 ===================== */
+
+    static boolean[] openH(boolean[] ink, int w, int h, int k) {
+        long[] ii = integral(ink, w, h);
+        boolean[] er = new boolean[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x + k <= w; x++) {
+                long s = ii[(y + 1) * (w + 1) + (x + k)] - ii[y * (w + 1) + (x + k)]
+                        - ii[(y + 1) * (w + 1) + x] + ii[y * (w + 1) + x];
+                if (s == k) er[y * w + x + k / 2] = true;
+            }
+        }
+        return dilateH(er, w, h, k);
+    }
+
+    static boolean[] openV(boolean[] ink, int w, int h, int k) {
+        long[] ii = integral(ink, w, h);
+        boolean[] er = new boolean[w * h];
+        for (int x = 0; x < w; x++) {
+            for (int y = 0; y + k <= h; y++) {
+                long s = ii[(y + k) * (w + 1) + (x + 1)] - ii[y * (w + 1) + (x + 1)]
+                        - ii[(y + k) * (w + 1) + x] + ii[y * (w + 1) + x];
+                if (s == k) er[(y + k / 2) * w + x] = true;
+            }
+        }
+        return dilateV(er, w, h, k);
+    }
+
+    static boolean[] dilateH(boolean[] m, int w, int h, int k) {
+        int[] pref = new int[w + 1];
+        boolean[] out = new boolean[w * h];
+        for (int y = 0; y < h; y++) {
+            pref[0] = 0;
+            for (int x = 0; x < w; x++) pref[x + 1] = pref[x] + (m[y * w + x] ? 1 : 0);
+            for (int x = 0; x < w; x++) {
+                int a = Math.max(0, x - k / 2), b = Math.min(w, x + k / 2 + 1);
+                out[y * w + x] = (pref[b] - pref[a]) > 0;
+            }
+        }
+        return out;
+    }
+
+    static boolean[] dilateV(boolean[] m, int w, int h, int k) {
+        boolean[] out = new boolean[w * h];
+        for (int x = 0; x < w; x++) {
+            int[] pref = new int[h + 1];
+            for (int y = 0; y < h; y++) pref[y + 1] = pref[y] + (m[y * w + x] ? 1 : 0);
+            for (int y = 0; y < h; y++) {
+                int a = Math.max(0, y - k / 2), b = Math.min(h, y + k / 2 + 1);
+                out[y * w + x] = (pref[b] - pref[a]) > 0;
+            }
+        }
+        return out;
+    }
+
+    /** 线中心：连通域外接框宽度>ratio*w（横线）或高度>ratio*h（竖线） */
+    static List<Integer> lineCenters(boolean[] m, int w, int h, boolean horizontal, float ratio) {
+        List<Integer> out = new ArrayList<Integer>();
+        int[] lab = new int[w * h];
+        Arrays.fill(lab, -1);
+        int[] stack = new int[w * h];
+        for (int i = 0; i < w * h; i++) {
+            if (!m[i] || lab[i] >= 0) continue;
+            int sp = 0;
+            stack[sp++] = i;
+            lab[i] = 1;
+            int minX = w, maxX = 0, minY = h, maxY = 0;
+            while (sp > 0) {
+                int p = stack[--sp];
+                int x = p % w, y = p / w;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                int[] nb = {p - 1, p + 1, p - w, p + w};
+                for (int q : nb) {
+                    if (q < 0 || q >= w * h) continue;
+                    if (Math.abs((q % w) - x) > 1) continue;
+                    if (m[q] && lab[q] < 0) {
+                        lab[q] = 1;
+                        stack[sp++] = q;
+                    }
+                }
+            }
+            int bw = maxX - minX + 1, bh = maxY - minY + 1;
+            if (horizontal) {
+                if (bw > w * ratio && bh < Math.max(60, h * 0.05f)) out.add((minY + maxY) / 2);
+            } else {
+                if (bh > h * ratio && bw < Math.max(60, w * 0.05f)) out.add((minX + maxX) / 2);
+            }
+        }
+        return out;
+    }
+
+    static List<Integer> cluster(List<Integer> vals, int tol) {
+        List<Integer> s = new ArrayList<Integer>(vals);
+        java.util.Collections.sort(s);
+        List<Integer> out = new ArrayList<Integer>();
+        int sum = 0, n = 0, last = Integer.MIN_VALUE;
+        for (int v : s) {
+            if (n > 0 && v - last > tol) {
+                out.add(sum / n);
+                sum = 0;
+                n = 0;
+            }
+            sum += v;
+            n++;
+            last = v;
+        }
+        if (n > 0) out.add(sum / n);
+        return out;
+    }
+
+    /* ===================== 栅格 ===================== */
+
+    static int[] rowLattice(List<Integer> hl, int w, int h, long[] integ) {
+        List<Integer> d = new ArrayList<Integer>();
+        for (int y : hl) {
+            if (!d.isEmpty() && y - d.get(d.size() - 1) <= 30) continue;
+            d.add(y);
+        }
+        if (d.size() < 3) return new int[0];
+        float pitch = medianDiff(toArray(d));
+        if (pitch < 40) return new int[0];
+        int y0 = d.get(0);
+        int kmax = Math.round((d.get(d.size() - 1) - y0) / pitch);
+        List<Integer> b = new ArrayList<Integer>();
+        for (int k = -1; k <= kmax; k++) {
+            int y = Math.round(y0 + k * pitch);
+            if (y > 0 && y < h) b.add(y);
+        }
+        // 向上补表头带
+        for (int t = 0; t < 2 && b.size() >= 2; t++) {
+            int a = Math.round(b.get(0) - pitch);
+            if (a > 5 && rectInk(integ, w, h, 0, a, w, b.get(0)) > BAND_INK) {
+                b.add(0, a);
+            } else break;
+        }
+        // 去掉底部空带
+        while (b.size() >= 3) {
+            int last = b.get(b.size() - 1);
+            int nx = Math.min(h, Math.round(last + pitch));
+            if (nx - last > pitch * 0.3f
+                    && rectInk(integ, w, h, 0, last, w, nx) < BAND_EMPTY) {
+                b.remove(b.size() - 1);
+            } else break;
+        }
+        return toArray(b);
+    }
+
+    static int[] columnBounds(List<Integer> vl, int w, int h) {
+        List<Integer> d = new ArrayList<Integer>();
+        for (int x : vl) {
+            if (!d.isEmpty() && x - d.get(d.size() - 1) <= 30) continue;
+            d.add(x);
+        }
+        if (d.size() < 3) return new int[0];
+        float med = medianDiff(toArray(d));
+        List<Integer> out = new ArrayList<Integer>();
+        for (int i = 0; i < d.size(); i++) {
+            if (i == 0 || i == d.size() - 1 || (d.get(i) - d.get(i - 1)) > med * 0.15f) {
+                out.add(d.get(i));
+            }
+        }
+        return toArray(out);
+    }
+
+    static float medianDiff(int[] a) {
+        if (a.length < 2) return 0f;
+        int[] df = new int[a.length - 1];
+        for (int i = 0; i + 1 < a.length; i++) df[i] = a[i + 1] - a[i];
+        Arrays.sort(df);
+        return df[df.length / 2];
+    }
+
+    static int[] toArray(List<Integer> l) {
+        int[] a = new int[l.size()];
+        for (int i = 0; i < a.length; i++) a[i] = l.get(i);
+        return a;
+    }
+
+    /* ===================== 裁格 ===================== */
+
+    /** 双线性缩放到 CELL_W×CELL_H，白底黑字 */
+    static Bitmap cropResize(int[] g, int w, int h, int x1, int y1, int x2, int y2) {
+        int cw = CELL_W, ch = CELL_H;
+        int[] out = new int[cw * ch];
+        float sx = (float) (x2 - x1) / cw, sy = (float) (y2 - y1) / ch;
+        for (int y = 0; y < ch; y++) {
+            float fy = y1 + y * sy;
+            for (int x = 0; x < cw; x++) {
+                int v = bilinear(g, w, h, x1 + x * sx, fy);
+                out[y * cw + x] = Color.rgb(v, v, v);
+            }
+        }
+        Bitmap bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
+        bmp.setPixels(out, 0, cw, 0, 0, cw, ch);
+        return bmp;
+    }
+}

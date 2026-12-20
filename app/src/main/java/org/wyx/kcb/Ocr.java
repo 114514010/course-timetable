@@ -32,9 +32,27 @@ import java.util.concurrent.TimeUnit;
  */
 public class Ocr {
 
-    static final int MAX_SIDE = 3000;
+    /** OCR 用不到 alpha，RGB_565 让位图内存减半；2400 长边对 ML Kit 精度几乎无损 */
+    static final int MAX_SIDE = 2400;
+
+    /** 取消句柄：点「取消」时置 true，下一次轮次开始前就退出 */
+    public static final class Token {
+        volatile boolean cancelled;
+
+        public void cancel() {
+            cancelled = true;
+        }
+
+        public boolean isCancelled() {
+            return cancelled;
+        }
+    }
 
     public static String recognize(Context ctx, Uri uri) throws Exception {
+        return recognize(ctx, uri, null);
+    }
+
+    public static String recognize(Context ctx, Uri uri, Token token) throws Exception {
         Bitmap src = decode(ctx, uri);
         if (src == null) throw new Exception("图片打不开");
 
@@ -45,6 +63,7 @@ public class Ocr {
             List<String> errors = new ArrayList<String>();
 
             try {
+                if (token != null && token.isCancelled()) throw new Exception("已取消");
                 String r1 = run(rec, src, 1f, 0, 0);
                 best = r1;
                 bestScore = score(r1);
@@ -57,6 +76,7 @@ public class Ocr {
                     Rect roi = estimateTable(best, src.getWidth(), src.getHeight());
                     if (roi != null && roi.width() > 120 && roi.height() > 120) {
                         float f = pickScale(roi.width(), roi.height(), 2.6f);
+                        if (token != null && token.isCancelled()) throw new Exception("已取消");
                         if (f > 1.05f) {
                             Bitmap crop = cropScale(src, roi, f);
                             if (crop != null) {
@@ -78,6 +98,7 @@ public class Ocr {
             if (src.getWidth() < 2400) {
                 try {
                     float f = pickScale(src.getWidth(), src.getHeight(), 1.8f);
+                    if (token != null && token.isCancelled()) throw new Exception("已取消");
                     if (f > 1.05f) {
                         Bitmap up = Bitmap.createScaledBitmap(src,
                                 (int) (src.getWidth() * f), (int) (src.getHeight() * f), true);
@@ -290,7 +311,7 @@ public class Ocr {
 
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inSampleSize = scale;
-        o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        o.inPreferredConfig = Bitmap.Config.RGB_565;
         is = ctx.getContentResolver().openInputStream(uri);
         if (is == null) return null;
         Bitmap bmp = BitmapFactory.decodeStream(is, null, o);

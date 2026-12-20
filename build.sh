@@ -3,8 +3,17 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 SDK="${SDK_ROOT:-$ROOT/../build/sdk}"
-BT="$SDK/build-tools/34.0.0"
-AJ="$SDK/platforms/android-34/android.jar"
+# 自动取本机最高的 build-tools 与 platform，避免硬编码 34.0.0 在别的机器上找不到
+BT_VER="$(ls -1 "$SDK/build-tools" 2>/dev/null | sort -V | tail -1)"
+PLAT_VER="$(ls -1 "$SDK/platforms" 2>/dev/null | sort -V | tail -1)"
+BT="${BT_VER:+$SDK/build-tools/$BT_VER}"
+AJ="${PLAT_VER:+$SDK/platforms/$PLAT_VER/android.jar}"
+if [ -z "$BT_VER" ] || [ -z "$PLAT_VER" ]; then
+  echo "找不到 Android SDK（build-tools/platforms）。用 SDK_ROOT 指向 SDK 根目录，例如：" >&2
+  echo "  SDK_ROOT=/path/to/sdk ./build.sh" >&2
+  exit 1
+fi
+echo "SDK: build-tools $BT_VER / platform $PLAT_VER"
 OUT="$ROOT/build"
 WORK="$OUT/out"
 

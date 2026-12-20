@@ -194,6 +194,8 @@ public class Schedule {
 
     /** 第 week 周（1 起）的对象，不存在则建。 */
     public JSONObject week(int week) {
+        if (week < 1) week = 1;
+        if (week > 52) week = 52;
         try {
             return week(d, week);
         } catch (Exception e) {
@@ -254,6 +256,34 @@ public class Schedule {
         return row == null ? null : row.optJSONObject(pid);
     }
 
+    /**
+     * 某个具体日期某节实际怎么上：有临时更改就用临时更改，否则用循环模板。
+     * 返回的是副本，附带 ov 标记，调用方可以放心读取 s/start/end/on/lead/note。
+     */
+    public JSONObject cellAtDate(String iso, String pid) {
+        JSONObject ov = overrideAt(iso, pid);
+        JSONObject src = ov;
+        if (src == null) {
+            Date d0 = parseISO(iso);
+            if (d0 == null) return null;
+            src = cellAt(cycleWeekFor(iso), dowIndex(d0), pid);
+        }
+        if (src == null) return null;
+        JSONObject out = new JSONObject();
+        try {
+            out.put("s", src.optString("s", ""));
+            out.put("start", src.optString("start", ""));
+            out.put("end", src.optString("end", ""));
+            out.put("on", src.optBoolean("on", true));
+            out.put("lead", src.optInt("lead", 5));
+            out.put("note", src.optString("note", ""));
+            out.put("ov", ov != null);
+        } catch (Exception ignored) {
+            return null;
+        }
+        return out;
+    }
+
     public void setCell(int week, int day, String pid, String sid, String start, String end,
                         boolean on, int lead, String note) {
         try {
@@ -286,7 +316,9 @@ public class Schedule {
 
     public static Date parseISO(String s) {
         try {
-            return new SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(s);
+            SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            f.setLenient(false);
+            return f.parse(s);
         } catch (Exception e) {
             return null;
         }
@@ -336,12 +368,25 @@ public class Schedule {
         return dow == Calendar.SUNDAY ? 6 : dow - 2;
     }
 
+    /** dateFor 的缓存：key = "week:day"，同一次进程内复用；跨天由 clearDateCache() 清掉 */
+    private final java.util.HashMap<String, String> dateCache = new java.util.HashMap<>();
+
+    public void clearDateCache() {
+        dateCache.clear();
+    }
+
     /** 找“循环第 week 周、星期 day”对应的最近日期（从今天起算，含今天）。 */
     public String dateFor(int week, int day) {
+        String key = week + ":" + day;
+        String hit = dateCache.get(key);
+        if (hit != null) return hit;
         Calendar c = Calendar.getInstance();
         for (int i = 0; i < 7 * cycle() + 7; i++) {
             String iso = iso(c.getTime());
-            if (dowIndex(c.getTime()) == day && cycleWeekFor(iso) == week) return iso;
+            if (dowIndex(c.getTime()) == day && cycleWeekFor(iso) == week) {
+                dateCache.put(key, iso);
+                return iso;
+            }
             c.add(Calendar.DAY_OF_MONTH, 1);
         }
         return todayISO();
