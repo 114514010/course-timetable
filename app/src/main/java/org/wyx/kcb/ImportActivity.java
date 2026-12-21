@@ -129,6 +129,17 @@ public class ImportActivity extends Activity {
                 + (CellOcr.loadError().isEmpty() ? "" : "（" + CellOcr.loadError() + "）"), 11, C_SUB, false);
         info.addView(statusView);
         info.addView(engineView);
+        // 长按状态文字：把当前图转 90° 重切（方向反了/EXIF 丢了时的兜底）
+        statusView.setOnLongClickListener(v -> {
+            if (photo == null) {
+                toast("先选一张照片");
+                return true;
+            }
+            photo = rotate90(photo);
+            statusView.setText("已转 90°，重新切…");
+            runPipeline(photo);
+            return true;
+        });
         root.addView(info);
 
         // 列表
@@ -223,6 +234,14 @@ public class ImportActivity extends Activity {
             return Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
         } catch (Throwable t) {
             return b;
+        }
+    }
+
+    String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable t) {
+            return "?";
         }
     }
 
@@ -454,12 +473,15 @@ public class ImportActivity extends Activity {
                 if ("need_retake".equals(fg.status)) {
                     grid = null;
                     listArea.removeAllViews();
+                    String diag = "\n（图 " + photo.getWidth() + "×" + photo.getHeight()
+                            + " · 横 " + fg.hLines + " 竖 " + fg.vLines + " · v" + versionName() + "）"
+                            + "\n长按这段文字可以把图转 90° 再切一次。";
                     if (fg.hLines < 3 && fg.vLines < 3) {
                         statusView.setText("这张切不出来：看着像课表，但表格线被纸弯/透视/反光打断了。"
-                                + "把纸压平、正对着重拍一张，或换一张清晰的扫描件。");
+                                + "把纸压平、正对着重拍一张，或换一张清晰的扫描件。" + diag);
                     } else {
                         statusView.setText("这张切不出来：找到 " + fg.hLines + " 条横线 / " + fg.vLines
-                                + " 条竖线，但行列对不上（纸弯、透视、缺线）。把纸压平、正对着重拍一张。");
+                                + " 条竖线，但行列对不上（纸弯、透视、缺线）。把纸压平、正对着重拍一张。" + diag);
                     }
                     return;
                 }
