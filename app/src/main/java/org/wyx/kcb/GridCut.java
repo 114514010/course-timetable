@@ -126,12 +126,14 @@ public final class GridCut {
         boolean[] rink = adaptive(rot, w, h);
         long[] integ = integral(rink, w, h);
 
-        int kh = Math.max(9, w / 10), kv = Math.max(9, h / 10);
+        int kh = Math.max(9, w / 10), kv = Math.max(9, h / 15);
         boolean[] hor = openH(rink, w, h, kh);
-        boolean[] ver = openV(rink, w, h, kv);
+        // 竖线先水平膨胀 5px 再开运算：实拍照片有透视，竖线斜个一两度，
+        // 1px 宽的严格垂直核就整条抽不出来（实测一张手机照片只抽出 2 条竖线 → 直接判"切不出来"）
+        boolean[] ver = openV(dilateH(rink, w, h, 5), w, h, kv);
 
         List<Integer> hl = cluster(lineCenters(hor, w, h, true, 0.30f), 14);
-        List<Integer> vl = cluster(lineCenters(ver, w, h, false, 0.30f), 14);
+        List<Integer> vl = cluster(lineCenters(ver, w, h, false, 0.15f), Math.max(14, w / 70));
 
         // 4) 行栅格
         int[] rowB = rowLattice(hl, w, h, integ);
