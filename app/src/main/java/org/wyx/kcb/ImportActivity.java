@@ -195,6 +195,43 @@ public class ImportActivity extends Activity {
         }
     }
 
+    /** 读 EXIF 方向；API<24 没有 android.media.ExifInterface，用反射 + 兜底返回 1 */
+    int exifOrientation(Uri uri) {
+        java.io.InputStream in = null;
+        try {
+            in = getContentResolver().openInputStream(uri);
+            if (in == null) return 1;
+            Class<?> c = Class.forName("android.media.ExifInterface");
+            Object ex = c.getConstructor(java.io.InputStream.class).newInstance(in);
+            java.lang.reflect.Method m = c.getMethod("getAttributeInt", String.class, int.class);
+            return (Integer) m.invoke(ex, "Orientation", 1);
+        } catch (Throwable t) {
+            return 1;
+        } finally {
+            try { if (in != null) in.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    static Bitmap applyExif(Bitmap b, int o) {
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        if (o == 3) m.postRotate(180);
+        else if (o == 6) m.postRotate(90);
+        else if (o == 8) m.postRotate(270);
+        else if (o == 2) m.postScale(-1, 1);
+        else return b;
+        try {
+            return Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+        } catch (Throwable t) {
+            return b;
+        }
+    }
+
+    static Bitmap rotate90(Bitmap b) {
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        m.postRotate(90);
+        return Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+    }
+
     Bitmap decode(Uri uri) {
         try {
             BitmapFactory.Options o = new BitmapFactory.Options();
@@ -210,7 +247,9 @@ public class ImportActivity extends Activity {
             in = getContentResolver().openInputStream(uri);
             Bitmap bmp = BitmapFactory.decodeStream(in, null, o2);
             if (in != null) in.close();
-            return bmp;
+            if (bmp == null) return null;
+            // BitmapFactory 不认 EXIF 方向，竖拍的照片会躺着进来 → 检测时横线竖线全错位
+            return applyExif(bmp, exifOrientation(uri));
         } catch (Exception e) {
             return null;
         }
@@ -341,7 +380,17 @@ public class ImportActivity extends Activity {
             GridCut.Grid g = null;
             String err = null;
             try {
-                g = GridCut.cut(bmp);
+                Bitmap useBmp = bmp;
+                g = GridCut.cut(useBmp);
+                // 横线几乎抽不出、竖线却一堆：这张图是竖着进来的（EXIF 没旋正或拍的竖版），
+                // 转 90° 再切一次，成了就用转到正的那张
+                if (g.hLines < 3 && g.vLines >= 3) {
+                    Bitmap r = rotate90(bmp);
+                    GridCut.Grid g2 = GridCut.cut(r);
+                    Log.i("KCBGRID", "retry rot90 h=" + g2.hLines + " v=" + g2.vLines);
+                    if (g2.hLines >= 3) { useBmp = r; g = g2; photo = r; }
+                    else r.recycle();
+                }
                 Log.i("KCBGRID", "cut status=" + g.status + " h=" + g.hLines + " v=" + g.vLines
                         + " rows=" + g.rows + " cols=" + g.cols
                         + " cells=" + g.cells.size() + " ms=" + g.ms + " skew=" + g.skew
