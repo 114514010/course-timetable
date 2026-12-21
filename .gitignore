@@ -14,3 +14,10 @@ tools/parser-test/json.jar
 tools/parser-test/org/
 tools/parser-test/cls/
 tools/parser-test/*.class
+
+# 大文件与中间产物不进仓库（84MB onnx / 95MB win32 交付包 / work 中间图）
+win32/
+work/
+inbox/
+*.onnx
+model-spec/评测样本-35格.zip
