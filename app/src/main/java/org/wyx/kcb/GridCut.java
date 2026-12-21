@@ -133,7 +133,13 @@ public final class GridCut {
         boolean[] ver = openV(dilateH(rink, w, h, 5), w, h, kv);
 
         List<Integer> hl = cluster(lineCenters(hor, w, h, true, 0.30f), 14);
-        List<Integer> vl = cluster(lineCenters(ver, w, h, false, 0.15f), Math.max(14, w / 70));
+        // 竖线保留每段的上下端：同一条物理线在照片上半和下半可能差 20~30px（透视），
+        // 用整表平均位置会让上半把线切进格内、下半把字切掉
+        int vtol = Math.max(14, Math.round(w * 0.021f));
+        List<int[]> vraw = lineSegs(ver, w, h, false, 0.15f);
+        List<int[]> vseg = clusterSeg(vraw, vtol);
+        List<Integer> vl = new ArrayList<Integer>();
+        for (int[] q : vseg) vl.add(q[0]);
 
         // 4) 行栅格
         int[] rowB = rowLattice(hl, w, h, integ);
@@ -206,14 +212,24 @@ public final class GridCut {
             g.status = "need_retake";
         }
 
-        // 7) 逐格裁切
+        // 7) 逐格裁切：列边界按行取（见 xAt），贴着线内侧切而不是按格宽百分比内缩
         for (int ri = 0; ri + 1 < rowB.length; ri++) {
             int y1 = rowB[ri], y2 = rowB[ri + 1];
+            int ymid = (y1 + y2) / 2;
             int py = Math.round((y2 - y1) * 0.06f);
+            int[] rx = new int[colB.length];
+            int[] rt = new int[colB.length];
+            for (int i = 0; i < colB.length; i++) {
+                int[] q = xAt(vraw, colB[i], ymid, w);
+                rx[i] = q[0];
+                rt[i] = q[1];
+            }
             for (int ci = 0; ci + 1 < colB.length; ci++) {
-                int x1 = colB[ci], x2 = colB[ci + 1];
-                int pxi = Math.round((x2 - x1) * 0.06f);
-                int ax1 = x1 + pxi, ay1 = y1 + py, ax2 = x2 - pxi, ay2 = y2 - py;
+                int cwv = rx[ci + 1] - rx[ci];
+                int padL = Math.max(Math.round(cwv * 0.06f), rt[ci] == 0 ? 0 : Math.min(8, rt[ci] / 2 + 1));
+                int padR = Math.max(Math.round(cwv * 0.06f), rt[ci + 1] == 0 ? 0 : Math.min(8, rt[ci + 1] / 2 + 1));
+                int ax1 = rx[ci] + padL, ax2 = rx[ci + 1] - padR;
+                int ay1 = y1 + py, ay2 = y2 - py;
                 if (ax2 - ax1 < 8 || ay2 - ay1 < 8) continue;
 
                 Cell cell = new Cell();
@@ -488,6 +504,95 @@ public final class GridCut {
             }
         }
         return out;
+    }
+
+    /** 线段：{中心, 上端, 下端, 线宽} */
+    static List<int[]> lineSegs(boolean[] m, int w, int h, boolean horizontal, float ratio) {
+        List<int[]> out = new ArrayList<int[]>();
+        int[] lab = new int[w * h];
+        Arrays.fill(lab, -1);
+        int[] stack = new int[w * h];
+        for (int i = 0; i < w * h; i++) {
+            if (!m[i] || lab[i] >= 0) continue;
+            int sp = 0;
+            stack[sp++] = i;
+            lab[i] = 1;
+            int minX = w, maxX = 0, minY = h, maxY = 0;
+            while (sp > 0) {
+                int p = stack[--sp];
+                int x = p % w, y = p / w;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                int[] nb = {p - 1, p + 1, p - w, p + w};
+                for (int q : nb) {
+                    if (q < 0 || q >= w * h) continue;
+                    if (Math.abs((q % w) - x) > 1) continue;
+                    if (m[q] && lab[q] < 0) {
+                        lab[q] = 1;
+                        stack[sp++] = q;
+                    }
+                }
+            }
+            int bw = maxX - minX + 1, bh = maxY - minY + 1;
+            if (horizontal) {
+                if (bw > w * ratio && bh < Math.max(60, h * 0.05f))
+                    out.add(new int[]{(minX + maxX) / 2, minY, maxY, bh});
+            } else {
+                if (bh > h * ratio && bw < Math.max(60, w * 0.05f))
+                    out.add(new int[]{(minX + maxX) / 2, minY, maxY, bw});
+            }
+        }
+        return out;
+    }
+
+    static List<int[]> clusterSeg(List<int[]> segs, int tol) {
+        List<int[]> s = new ArrayList<int[]>(segs);
+        java.util.Collections.sort(s, new java.util.Comparator<int[]>() {
+            public int compare(int[] a, int[] b) { return a[0] - b[0]; }
+        });
+        List<int[]> out = new ArrayList<int[]>();
+        int sum = 0, n = 0, last = Integer.MIN_VALUE, y1 = 0, y2 = 0, tsum = 0;
+        for (int[] q : s) {
+            if (n > 0 && q[0] - last > tol) {
+                out.add(new int[]{sum / n, y1, y2, Math.max(1, tsum / n)});
+                sum = 0; n = 0; y1 = 0; y2 = 0; tsum = 0;
+            }
+            if (n == 0) { y1 = q[1]; y2 = q[2]; }
+            else { y1 = Math.min(y1, q[1]); y2 = Math.max(y2, q[2]); }
+            sum += q[0]; tsum += q[3]; n++;
+            last = q[0];
+        }
+        if (n > 0) out.add(new int[]{sum / n, y1, y2, Math.max(1, tsum / n)});
+        return out;
+    }
+
+    static final int X_SNAP = 36;
+
+    /**
+     * 取某条列边界在 y 这一行的真实位置 {x, 线宽}。
+     * 只有这条边界确实上下漂移（同一条物理线在照片上下半差很多）时才用行内位置；
+     * 线的各段 x 范围 ≤ 10px 就是直的，直接返回全局位置（thick=0），行为与老逻辑完全一致。
+     */
+    static int[] xAt(List<int[]> segs, int bx, int y, int w) {
+        int lo = Integer.MAX_VALUE, hi = 0, near = 0;
+        for (int[] q : segs) {
+            if (Math.abs(q[0] - bx) > X_SNAP) continue;
+            near++;
+            if (q[0] < lo) lo = q[0];
+            if (q[0] > hi) hi = q[0];
+        }
+        if (near == 0 || hi - lo <= 10) return new int[]{bx, 0};
+        int sum = 0, n = 0, thick = 0;
+        for (int[] q : segs) {
+            if (Math.abs(q[0] - bx) > X_SNAP) continue;
+            if (y < q[1] - 6 || y > q[2] + 6) continue;
+            sum += q[0]; n++;
+            if (q[3] > thick) thick = q[3];
+        }
+        if (n > 0) return new int[]{sum / n, thick};
+        return new int[]{bx, 0};
     }
 
     static List<Integer> cluster(List<Integer> vals, int tol) {

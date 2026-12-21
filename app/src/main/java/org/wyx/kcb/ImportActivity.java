@@ -568,6 +568,20 @@ public class ImportActivity extends Activity {
                 .show();
     }
 
+    /** 像科目的关键词：用来把表头/标题行（星期一、校名、课表名）筛掉 */
+    static final String[] SUBJECT_HINTS = {
+            "数学", "语文", "外语", "英语", "物理", "化学", "生物", "历史", "地理",
+            "政治", "思想", "道德", "法治", "心理", "音乐", "美术", "体育", "信息",
+            "技术", "劳动", "综合", "实践", "校本", "班团", "班会", "自习", "科学",
+            "健康", "地方", "通用", "阅读", "书法", "社团", "生涯", "实验"
+    };
+
+    static boolean looksLikeSubject(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (String h : SUBJECT_HINTS) if (s.contains(h)) return true;
+        return false;
+    }
+
     void apply() {
         try {
             JSONArray periods = store.sch.periods();
@@ -593,11 +607,24 @@ public class ImportActivity extends Activity {
             }
             int lead = store.state.optJSONObject("remind") == null ? 5
                     : store.state.optJSONObject("remind").optInt("lead", 5);
+            // 表头/标题行数量不固定（有的图 1 行"星期一…"，有的图上面还有一行校名+课表名），
+            // 不能按固定行号跳：整行没有一个格子像科目名就当表头，跳过且不占节次
+            int[] order = new int[grid.dataRows()];
+            int kk = 0;
+            for (int k = 0; k < grid.dataRows(); k++) {
+                int r = grid.dataRowAt(k);
+                boolean any = false;
+                for (int c = 2; c <= grid.cols && !any; c++) {
+                    GridCut.Cell cell = cell(r, c);
+                    if (cell != null && looksLikeSubject(cell.text)) any = true;
+                }
+                if (!any) continue;
+                order[kk++] = r;
+            }
             int written = 0;
             for (int w = 1; w <= store.sch.cycle(); w++) {
-                for (int k = 0; k < grid.dataRows(); k++) {
-                    int r = grid.dataRowAt(k);
-                    if (r < 0) break;
+                for (int k = 0; k < kk; k++) {
+                    int r = order[k];
                     for (int c = 2; c <= grid.cols; c++) {
                         GridCut.Cell cell = cell(r, c);
                         if (cell == null || cell.text.isEmpty()) continue;
