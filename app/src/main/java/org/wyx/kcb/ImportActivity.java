@@ -292,7 +292,8 @@ public class ImportActivity extends Activity {
                 }
                 Log.i("KCBGRID", "cells " + fs.length + " in " + (System.currentTimeMillis() - t0)
                         + "ms engine=" + CellOcr.engineName());
-                Log.i("KCBGRID", "CELLS " + sb);
+                // 只打数量，不落具体文字：logcat 里不该出现用户课表内容
+                Log.i("KCBGRID", "CELLS n=" + fs.length);
                 toast("批量识别完成，看 logcat");
                 return;
             }
@@ -369,14 +370,15 @@ public class ImportActivity extends Activity {
                 err = t.getClass().getSimpleName() + ": " + t.getMessage();
             }
             if (g != null) {
-                StringBuilder sb = new StringBuilder();
+                int filled = 0, cells = 0;
                 for (GridCut.Cell c : g.cells) {
                     if (c.r == 1 || c.c == 1) continue;
-                    sb.append("[").append(c.r - 1).append(",").append(c.c - 1).append("]")
-                      .append(c.text.isEmpty() ? "-" : c.text).append("(")
-                      .append(String.format(java.util.Locale.US, "%.2f", c.conf)).append(") ");
+                    cells++;
+                    if (c.text != null && !c.text.trim().isEmpty()) filled++;
                 }
-                Log.i("KCBGRID", "ocr engine=" + CellOcr.engineName() + " " + sb);
+                // 只统计引擎与识别率，不打具体文字：课表内容不该进 logcat
+                Log.i("KCBGRID", "ocr engine=" + CellOcr.engineName()
+                        + " filled=" + filled + "/" + cells);
             }
             final GridCut.Grid fg = g;
             final String fe = err;
