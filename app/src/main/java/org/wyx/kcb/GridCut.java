@@ -48,6 +48,26 @@ public final class GridCut {
         public long ms;
         public final List<Cell> cells = new ArrayList<Cell>();
         public int[] rowBounds, colBounds;
+        /** 1-based；true = 这条横带是空白分隔带（午休/课间那种），不识别、不写入 */
+        public boolean[] skipRow;
+
+        /** 实际数据行数（不含表头行与空带），渲染与写入都按它对齐 */
+        public int dataRows() {
+            int n = 0;
+            for (int r = 2; r <= rows; r++) if (skipRow == null || !skipRow[r]) n++;
+            return n;
+        }
+
+        /** 第 k 个数据行（0 起）对应的网格行号，跳过表头与空带 */
+        public int dataRowAt(int k) {
+            int i = 0;
+            for (int r = 2; r <= rows; r++) {
+                if (skipRow != null && skipRow[r]) continue;
+                if (i == k) return r;
+                i++;
+            }
+            return -1;
+        }
 
         public boolean ok() {
             return "ok".equals(status) || "manual".equals(status);
@@ -142,6 +162,34 @@ public final class GridCut {
         g.colBounds = colB;
         g.rows = rowB.length - 1;
         g.cols = colB.length - 1;
+
+        // 空白分隔带（真实课表里"午休"那段常是一条没有字的窄带）标记出来：
+        // 它独立成带时字不会被压扁，识别率最高；但绝不能当数据行写进课表
+        g.skipRow = new boolean[g.rows + 1];
+        {
+            int[] dhs = new int[g.rows];
+            for (int ri = 0; ri < g.rows; ri++) dhs[ri] = rowB[ri + 1] - rowB[ri];
+            int[] sorted = dhs.clone();
+            java.util.Arrays.sort(sorted);
+            int medH = sorted[sorted.length / 2];
+            float sum = 0;
+            int n = 0;
+            for (int ri = 1; ri <= g.rows; ri++) {
+                sum += rectInk(integ, w, h, colB[1], rowB[ri - 1], colB[g.cols], rowB[ri]);
+                n++;
+            }
+            float avg = n > 0 ? sum / n : 0f;
+            for (int ri = 2; ri <= g.rows; ri++) {
+                int hh = rowB[ri] - rowB[ri - 1];
+                float v = rectInk(integ, w, h, colB[1], rowB[ri - 1], colB[g.cols], rowB[ri]);
+                // 高度不到正常行 62%，或墨量不到平均行 1/3 → 空白分隔带。
+                // 只看墨量不行：空带里竖线照样穿过去，ink 跟正常行差不多。
+                if (hh < medH * 0.62f || (avg > 0 && v < avg * 0.34f)) {
+                    g.skipRow[ri] = true;
+                    g.warn("SKIP_EMPTY_ROW");
+                }
+            }
+        }
 
         // 6) 列宽严重不均 → 溢出格
         float medW = medianDiff(colB);
@@ -462,25 +510,38 @@ public final class GridCut {
     /* ===================== 栅格 ===================== */
 
     static int[] rowLattice(List<Integer> hl, int w, int h, long[] integ) {
+        // 贴着图像上下边缘的线是纸边/标题框，不是表格线，先剔掉
+        int edge = Math.max(2, Math.round(h * 0.02f));
         List<Integer> d = new ArrayList<Integer>();
         for (int y : hl) {
+            if (y <= edge || y >= h - edge) continue;
             if (!d.isEmpty() && y - d.get(d.size() - 1) <= 30) continue;
             d.add(y);
         }
         if (d.size() < 3) return new int[0];
         float pitch = medianDiff(toArray(d));
         if (pitch < 40) return new int[0];
-        int y0 = d.get(0);
-        int kmax = Math.round((d.get(d.size() - 1) - y0) / pitch);
+
+        // 实测线优先。真实课表的行高本来就不均匀：表头带约 2 倍行高、午休空带约半行高，
+        // 按中位行距整表等距重排，会从第一处不均匀开始让后文全部错位（实测会把 7 行切错成 9 行）。
+        // 只在相邻两条线间距明显大于一个行距（真缺线）时插值补齐。
         List<Integer> b = new ArrayList<Integer>();
-        for (int k = -1; k <= kmax; k++) {
-            int y = Math.round(y0 + k * pitch);
-            if (y > 0 && y < h) b.add(y);
+        b.add(d.get(0));
+        for (int i = 1; i < d.size(); i++) {
+            int prev = b.get(b.size() - 1), cur = d.get(i), gap = cur - prev;
+            if (gap > pitch * 1.6f) {
+                int n = Math.max(2, Math.round(gap / pitch));
+                for (int k = 1; k < n; k++) {
+                    int y = prev + Math.round(gap * (float) k / n);
+                    if (y > edge && y < h - edge) b.add(y);
+                }
+            }
+            b.add(cur);
         }
         // 向上补表头带
         for (int t = 0; t < 2 && b.size() >= 2; t++) {
             int a = Math.round(b.get(0) - pitch);
-            if (a > 5 && rectInk(integ, w, h, 0, a, w, b.get(0)) > BAND_INK) {
+            if (a > edge && rectInk(integ, w, h, 0, a, w, b.get(0)) > BAND_INK) {
                 b.add(0, a);
             } else break;
         }

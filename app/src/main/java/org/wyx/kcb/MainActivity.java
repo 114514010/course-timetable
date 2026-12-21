@@ -1556,7 +1556,9 @@ public class MainActivity extends Activity {
     void exportKcb() {
         Intent it = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         it.addCategory(Intent.CATEGORY_OPENABLE);
-        it.setType("text/plain");
+        // 自定义扩展名必须声明成二进制：声明 text/plain 时，微信/邮件/网盘会按 MIME 给文件名补 .txt，
+        // 导出后变成「课程表.kcb.txt」
+        it.setType("application/octet-stream");
         it.putExtra(Intent.EXTRA_TITLE, "课程表.kcb");
         try {
             startActivityForResult(it, REQ_EXPORT);
