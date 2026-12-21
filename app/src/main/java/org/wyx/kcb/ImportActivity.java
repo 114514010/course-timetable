@@ -350,6 +350,12 @@ public class ImportActivity extends Activity {
                 final int[] done = {0};
                 for (GridCut.Cell cell : g.cells) {
                     if (pipelineCancelled) break;
+                    // 空白分隔带（午休/课间那种窄带）不送去识别，免得把相邻行的半截字写进课表
+                    if (g.skipRow != null && cell.r >= 1 && cell.r <= g.rows && g.skipRow[cell.r]) {
+                        cell.text = "";
+                        done[0]++;
+                        continue;
+                    }
                     CellOcr.Result r = CellOcr.recognize(cell.img);
                     cell.text = r.text;
                     cell.conf = r.conf;
@@ -445,11 +451,13 @@ public class ImportActivity extends Activity {
             listArea.addView(head);
         }
 
-        // 正文行（跳过表头行 r=1 与节次列 c=1）
+        // 正文行（跳过表头行 r=1、空白分隔带、节次列 c=1）
+        int di = 0;
         for (int r = 2; r <= g.rows; r++) {
+            if (g.skipRow != null && g.skipRow[r]) continue;
             LinearLayout row = rowL();
             row.setPadding(0, 0, 0, dp(6));
-            TextView label = tv(periodLabel(r - 2), 12, C_SUB, true);
+            TextView label = tv(periodLabel(di), 12, C_SUB, true);
             label.setGravity(Gravity.CENTER);
             row.addView(label, new LinearLayout.LayoutParams(dp(28),
                     ViewGroup.LayoutParams.MATCH_PARENT));
@@ -459,6 +467,7 @@ public class ImportActivity extends Activity {
                 row.addView(cellView(cell), new LinearLayout.LayoutParams(0, dp(52), 1));
             }
             listArea.addView(row);
+            di++;
         }
 
         TextView tip = tv("点格子可改字，长按看切出来的原图。空格子表示没课，不会覆盖已有内容。",
@@ -570,7 +579,7 @@ public class ImportActivity extends Activity {
                 if ("break".equals(p.optString("kind"))) continue;
                 lessons.add(p);
             }
-            int need = grid.rows - 1;
+            int need = grid.dataRows();
             for (int i = lessons.size(); i < need; i++) {
                 JSONObject o = new JSONObject();
                 o.put("id", Store.uidUniq(store.state));
@@ -586,13 +595,15 @@ public class ImportActivity extends Activity {
                     : store.state.optJSONObject("remind").optInt("lead", 5);
             int written = 0;
             for (int w = 1; w <= store.sch.cycle(); w++) {
-                for (int r = 2; r <= grid.rows; r++) {
+                for (int k = 0; k < grid.dataRows(); k++) {
+                    int r = grid.dataRowAt(k);
+                    if (r < 0) break;
                     for (int c = 2; c <= grid.cols; c++) {
                         GridCut.Cell cell = cell(r, c);
                         if (cell == null || cell.text.isEmpty()) continue;
                         int day = c - 2;
                         if (day > 6) continue;
-                        JSONObject per = (r - 2 < lessons.size()) ? lessons.get(r - 2) : null;
+                        JSONObject per = (k < lessons.size()) ? lessons.get(k) : null;
                         if (per == null) continue;
                         String sid = ensureSubject(cell.text);
                         store.sch.setCell(w, day, per.optString("id"), sid,
