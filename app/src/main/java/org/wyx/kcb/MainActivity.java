@@ -1,6 +1,7 @@
 package org.wyx.kcb;
 
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.ProgressDialog;
@@ -13,6 +14,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -784,6 +786,53 @@ public class MainActivity extends Activity {
         engCard.addView(engNote);
         list.addView(engCard);
         addSpace(list, 10);
+
+        // 上课提醒：Android 12+ 精确闹钟要用户单独授权，没授权系统会把提醒往后挪
+        LinearLayout remCard = card();
+        remCard.addView(sectionTitle("上课提醒"));
+        final TextView remNote = subNote("检测中…");
+        remCard.addView(remNote);
+        final TextView remBtn = actionBtn("去授权精确提醒", false);
+        remBtn.setVisibility(View.GONE);
+        remCard.addView(remBtn);
+        list.addView(remCard);
+        addSpace(list, 10);
+        Runnable refreshRem = new Runnable() {
+            @Override
+            public void run() {
+                if (Build.VERSION.SDK_INT < 31) {
+                    remNote.setText("精确提醒：当前系统无需单独授权，到点即响。");
+                    remBtn.setVisibility(View.GONE);
+                    return;
+                }
+                boolean ok = true;
+                try {
+                    AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                    ok = am != null && am.canScheduleExactAlarms();
+                } catch (Throwable ignored) {
+                }
+                if (ok) {
+                    remNote.setText("精确提醒：已授权，到点准时响。");
+                    remBtn.setVisibility(View.GONE);
+                } else {
+                    remNote.setText("精确提醒：未授权。系统会把提醒往后挪几分钟到几十分钟，不授权就是不准点。");
+                    remBtn.setVisibility(View.VISIBLE);
+                }
+            }
+        };
+        refreshRem.run();
+        remBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            Uri.parse("package:" + getPackageName())));
+                } catch (Throwable t) {
+                    toast("这个系统没有该入口，去系统设置里找「闹钟和提醒」");
+                }
+            }
+        });
+
         Thread engT = new Thread(new Runnable() {
             @Override
             public void run() {
