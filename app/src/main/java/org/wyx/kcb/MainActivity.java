@@ -981,6 +981,11 @@ public class MainActivity extends Activity {
             r.addView(del);
             subCard.addView(r);
         }
+        LinearLayout bulkRow = row();
+        TextView bulk = actionBtn("批量删除科目", false);
+        bulk.setOnClickListener(v -> manageSubjects());
+        bulkRow.addView(bulk, lp(-1, 42));
+        subCard.addView(bulkRow);
         TextView addS = actionBtn("＋ 添加科目", false);
         addS.setOnClickListener(v -> prompt("科目名称", "", name -> addSubject(name, null, null)));
         subCard.addView(addS);
@@ -1152,6 +1157,92 @@ public class MainActivity extends Activity {
             }
         } catch (Exception ignored) {
         }
+    }
+
+    /** 某科目被多少节课引用（模板周 + 临时更改）。 */
+    int countUsed(String sid) {
+        int n = 0;
+        try {
+            for (int w = 1; w <= store.sch.cycle(); w++) {
+                JSONObject week = store.sch.week(w);
+                JSONObject days = week.optJSONObject("days");
+                if (days == null) continue;
+                java.util.Iterator<String> dit = days.keys();
+                List<String> dayKeys = new ArrayList<String>();
+                while (dit.hasNext()) dayKeys.add(dit.next());
+                for (String dk : dayKeys) {
+                    JSONObject row = days.optJSONObject(dk);
+                    if (row == null) continue;
+                    java.util.Iterator<String> kit = row.keys();
+                    List<String> pids = new ArrayList<String>();
+                    while (kit.hasNext()) pids.add(kit.next());
+                    for (String pid : pids) {
+                        JSONObject c = row.optJSONObject(pid);
+                        if (c != null && sid.equals(c.optString("s", ""))) n++;
+                    }
+                }
+            }
+            JSONArray ov = store.sch.overrides();
+            for (int i = 0; i < ov.length(); i++) {
+                JSONObject o = ov.optJSONObject(i);
+                if (o != null && sid.equals(o.optString("s", ""))) n++;
+            }
+        } catch (Exception ignored) {
+        }
+        return n;
+    }
+
+    boolean isDefaultSubject(String name) {
+        for (String d : Store.DEFAULT_SUBJECTS) if (d.equals(name)) return true;
+        return false;
+    }
+
+    /** 多选批量删除非标准科目；标准科目不进列表，已排课的格子随科目清空。 */
+    void manageSubjects() {
+        JSONArray subs = store.subjects();
+        List<String> sidList = new ArrayList<String>();
+        List<String> labels = new ArrayList<String>();
+        for (int i = 0; i < subs.length(); i++) {
+            JSONObject s = subs.optJSONObject(i);
+            if (s == null) continue;
+            String name = s.optString("name", "");
+            if (isDefaultSubject(name)) continue;
+            sidList.add(s.optString("id"));
+            int n = countUsed(s.optString("id"));
+            labels.add(name + (n > 0 ? "（已排 " + n + " 节）" : "（未排课）"));
+        }
+        if (sidList.isEmpty()) {
+            toast("没有可批量删除的科目");
+            return;
+        }
+        final boolean[] checked = new boolean[sidList.size()];
+        new AlertDialog.Builder(this)
+                .setTitle("批量删除科目（标准科目不可删）")
+                .setMultiChoiceItems(labels.toArray(new String[0]), checked,
+                        (d, which, isChecked) -> checked[which] = isChecked)
+                .setPositiveButton("删除勾选", (d, w) -> {
+                    List<String> rm = new ArrayList<String>();
+                    for (int i = 0; i < sidList.size(); i++) if (checked[i]) rm.add(sidList.get(i));
+                    if (rm.isEmpty()) { toast("没勾选任何科目"); return; }
+                    confirm("删除 " + rm.size() + " 个科目？已排的课会一并清空。", () -> {
+                        try {
+                            JSONArray arr = store.state.getJSONArray("subjects");
+                            JSONArray out = new JSONArray();
+                            for (int k = 0; k < arr.length(); k++) {
+                                JSONObject o = arr.optJSONObject(k);
+                                if (o == null) continue;
+                                if (rm.contains(o.optString("id"))) cleanLessons(o.optString("id"));
+                                else out.put(o);
+                            }
+                            store.state.put("subjects", out);
+                        } catch (Exception ignored) {
+                        }
+                        afterEdit();
+                        toast("已删除 " + rm.size() + " 个科目");
+                    });
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /* ================= 弹窗工具 ================= */
