@@ -91,6 +91,18 @@ public class KcbTest {
         Kcb.Result r7 = Kcb.parse(badJson);
         check("正文不是 JSON 应拒绝且不崩", !r7.ok, r7.msg);
 
+        // 8) 识别词归一化：标准科目映射；救不回的残缺词返回空，不沉淀进候选列表
+        check("「外语」归一成英语", "英语".equals(Store.normalizeSubject("外语")), Store.normalizeSubject("外语"));
+        check("「外」归一成英语", "英语".equals(Store.normalizeSubject("外")), Store.normalizeSubject("外"));
+        check("「物」归一成物理", "物理".equals(Store.normalizeSubject("物")), Store.normalizeSubject("物"));
+        check("「语」归一成语文", "语文".equals(Store.normalizeSubject("语")), Store.normalizeSubject("语"));
+        check("「体育育与健」归一成体育", "体育".equals(Store.normalizeSubject("体育育与健")), Store.normalizeSubject("体育育与健"));
+        check("「道德与法治」归一道法", "道法".equals(Store.normalizeSubject("道德与法治")), Store.normalizeSubject("道德与法治"));
+        check("「德与法治」归一道法", "道法".equals(Store.normalizeSubject("德与法治")), Store.normalizeSubject("德与法治"));
+        check("「生物学」归一成生物", "生物".equals(Store.normalizeSubject("生物学")), Store.normalizeSubject("生物学"));
+        check("「体与康」残缺归一成体育", "体育".equals(Store.normalizeSubject("体与康")), Store.normalizeSubject("体与康"));
+        check("「外一」救不回应为空", "".equals(Store.normalizeSubject("外一")), Store.normalizeSubject("外一"));
+
         System.out.println("\n结果：" + pass + " 通过 / " + fail + " 失败");
         if (fail > 0) System.exit(1);
     }

@@ -45,6 +45,39 @@ public class Store {
             "语文", "数学", "英语", "物理", "化学", "生物", "历史", "地理", "道法", "体育", "音乐", "美术", "自习"
     };
 
+    /** 识别词 → 标准科目；每段首项是标准名，其余是 OCR 可能给出的写法（含残缺/全称/单字） */
+    static final String[][] SUBJECT_ALIASES = {
+            {"语文", "语文", "语"},
+            {"数学", "数学"},
+            {"英语", "英语", "外语", "外"},
+            {"物理", "物理", "物"},
+            {"化学", "化学"},
+            {"生物", "生物", "生物学"},
+            {"历史", "历史"},
+            {"地理", "地理"},
+            {"道法", "道法", "道德与法治", "法治", "德与法治"},
+            {"体育", "体育", "体育与健康", "体育育与健", "体与康"},
+            {"音乐", "音乐"},
+            {"美术", "美术"},
+            {"自习", "自习"},
+    };
+
+    /** 识别词归一化到标准科目名；对不上返回空串，调用方不应把它沉淀成候选科目 */
+    public static String normalizeSubject(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().replaceAll("\\s+", "");
+        if (s.isEmpty()) return "";
+        for (String[] a : SUBJECT_ALIASES) {
+            for (int k = 1; k < a.length; k++) if (s.equals(a[k])) return a[0];
+        }
+        for (String[] a : SUBJECT_ALIASES) {
+            for (int k = 1; k < a.length; k++) {
+                if (a[k].length() >= 2 && s.contains(a[k])) return a[0];
+            }
+        }
+        return "";
+    }
+
     public JSONObject state;
     public Schedule sch;
     /** 正在编辑第几周：0 = 跟随实际周 */

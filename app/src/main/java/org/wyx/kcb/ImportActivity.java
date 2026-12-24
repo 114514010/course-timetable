@@ -721,13 +721,15 @@ public class ImportActivity extends Activity {
     }
 
     String ensureSubject(String name) {
-        JSONObject s = store.subjectByName(name);
+        String std = Store.normalizeSubject(name);
+        if (std.isEmpty()) return "";   // 识别词对不上标准科目：不进候选列表，格子留空待手动选
+        JSONObject s = store.subjectByName(std);
         if (s != null) return s.optString("id");
         try {
             JSONObject o = new JSONObject();
             String id = Store.uid();
             o.put("id", id);
-            o.put("name", name);
+            o.put("name", std);
             o.put("color", Store.PALETTE[store.subjects().length() % Store.PALETTE.length]);
             store.state.getJSONArray("subjects").put(o);
             return id;
